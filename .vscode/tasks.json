@@ -1,0 +1,77 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Docker: Start DB & Collabora",
+      "type": "shell",
+      "command": "docker compose up mammatus",
+      "isBackground": true,
+      "problemMatcher": [],
+      "group": "none",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "infra"
+      }
+    },
+    {
+      "label": "Zig: Build Storage Library",
+      "type": "shell",
+      "command": "cd storage && zig build && cp zig-out/lib/libmammatus_storage.so ../web/lib/",
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Bun: Install Deps",
+      "type": "shell",
+      "command": "cd web && bun install",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Bun: Run App (Dev)",
+      "type": "shell",
+      "command": "cd web && DATABASE_URL=postgres://mammatus:mammatus@localhost:5432/mammatus DATA_DIR=./data bun run --watch src/index.ts",
+      "isBackground": true,
+      "problemMatcher": [],
+      "group": "none",
+      "dependsOn": ["Zig: Build Storage Library"],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "app"
+      }
+    },
+    {
+      "label": "Full Local Dev (All Services)",
+      "dependsOn": [
+        "Docker: Start DB & Collabora",
+        "Bun: Run App (Dev)"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": [],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Docker: Full Stack",
+      "type": "shell",
+      "command": "docker compose up --build",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    }
+  ]
+}

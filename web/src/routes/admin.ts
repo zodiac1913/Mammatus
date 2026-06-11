@@ -1,0 +1,129 @@
+import { Hono } from "hono";
+import { db } from "../db/client";
+import { authMiddleware, adminMiddleware } from "../middleware/auth";
+import { getSetting, setSetting, hashPassword } from "../utils/auth";
+
+export const adminRoutes = new Hono();
+
+// All admin routes require auth + admin
+adminRoutes.use("*", authMiddleware);
+adminRoutes.use("*", adminMiddleware);
+
+// Get all users
+adminRoutes.get("/users", async (c) => {
+  const users = await db`
+    SELECT id, email, username, is_admin, is_active, created_at
+    FROM users ORDER BY created_at DESC
+  `;
+  return c.json({ users });
+});
+
+// Create user (admin can always create users regardless of registration setting)
+adminRoutes.post("/users", async (c) => {
+  const { email, username, password, is_admin } = await c.req.json();
+
+  if (!email || !username || !password) {
+    return c.json({ error: "Email, username, and password are required" }, 400);
+  }
+
+  const passwordHash = await hashPassword(password);
+
+  try {
+    const [user] = await db`
+      INSERT INTO users (email, username, password_hash, is_admin)
+      VALUES (${email}, ${username}, ${passwordHash}, ${is_admin || false})
+      RETURNING id, email, username, is_admin, is_active, created_at
+    `;
+    return c.json({ user }, 201);
+  } catch (err: any) {
+    if (err.code === "23505") {
+      return c.json({ error: "Email or username already taken" }, 409);
+    }
+    throw err;
+  }
+});
+
+// Update user
+adminRoutes.patch("/users/:id", async (c) => {
+  const userId = c.req.param("id");
+  const updates = await c.req.json();
+
+  const allowedFields = ["is_admin", "is_active"];
+  const setValues: Record<string, any> = {};
+
+  for (const field of allowedFields) {
+    if (field in updates) {
+      setValues[field] = updates[field];
+    }
+  }
+
+  if (Object.keys(setValues).length === 0) {
+    return c.json({ error: "No valid fields to update" }, 400);
+  }
+
+  // Prevent removing own admin status
+  const currentUser = c.get("user");
+  if (userId === currentUser.sub && "is_admin" in setValues && !setValues.is_admin) {
+    return c.json({ error: "Cannot remove your own admin status" }, 400);
+  }
+
+  // Build dynamic update
+  if ("is_admin" in setValues && "is_active" in setValues) {
+    await db`
+      UPDATE users
+      SET is_admin = ${setValues.is_admin}, is_active = ${setValues.is_active}, updated_at = now()
+      WHERE id = ${userId}
+    `;
+  } else if ("is_admin" in setValues) {
+    await db`
+      UPDATE users SET is_admin = ${setValues.is_admin}, updated_at = now() WHERE id = ${userId}
+    `;
+  } else if ("is_active" in setValues) {
+    await db`
+      UPDATE users SET is_active = ${setValues.is_active}, updated_at = now() WHERE id = ${userId}
+    `;
+  }
+
+  const [user] = await db`
+    SELECT id, email, username, is_admin, is_active, created_at FROM users WHERE id = ${userId}
+  `;
+
+  return c.json({ user });
+});
+
+// Delete user
+adminRoutes.delete("/users/:id", async (c) => {
+  const userId = c.req.param("id");
+  const currentUser = c.get("user");
+
+  if (userId === currentUser.sub) {
+    return c.json({ error: "Cannot delete your own account" }, 400);
+  }
+
+  await db`DELETE FROM users WHERE id = ${userId}`;
+  return c.json({ success: true });
+});
+
+// Get settings
+adminRoutes.get("/settings", async (c) => {
+  const settings = await db`SELECT key, value FROM settings`;
+  const result: Record<string, string> = {};
+  for (const row of settings) {
+    result[row.key] = row.value;
+  }
+  return c.json({ settings: result });
+});
+
+// Update setting
+adminRoutes.put("/settings/:key", async (c) => {
+  const key = c.req.param("key");
+  const { value } = await c.req.json();
+
+  const allowedSettings = ["allow_registration"];
+  if (!allowedSettings.includes(key)) {
+    return c.json({ error: "Unknown setting" }, 400);
+  }
+
+  await setSetting(key, value);
+  return c.json({ key, value });
+});

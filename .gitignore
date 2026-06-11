@@ -1,0 +1,10 @@
+node_modules/
+web/node_modules/
+storage/zig-out/
+storage/zig-cache/
+storage/.zig-cache/
+web/lib/
+web/dist/
+data/
+*.so
+.env

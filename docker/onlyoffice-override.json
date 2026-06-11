@@ -1,0 +1,21 @@
+{
+  "services": {
+    "CoAuthoring": {
+      "token": {
+        "enable": {
+          "request": {
+            "inbox": false,
+            "outbox": false
+          },
+          "browser": false
+        }
+      },
+      "server": {
+        "port": 8000
+      }
+    }
+  },
+  "rabbitmq": {
+    "url": ""
+  }
+}

@@ -1,0 +1,17 @@
+services:
+  mammatus:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      JWT_SECRET: change-me-in-production
+    volumes:
+      - mammatus_data:/data
+      - mammatus_db:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  mammatus_data:
+  mammatus_db:
