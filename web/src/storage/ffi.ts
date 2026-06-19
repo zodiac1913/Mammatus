@@ -70,6 +70,8 @@ function toBuffer(str: string): Buffer {
 }
 
 export function storageInit(dataDir: string): number {
+  // Always set fallback dir so readFile fallback works
+  fallbackDataDir = dataDir;
   if (!lib) return initFallback(dataDir);
   const buf = toBuffer(dataDir);
   return lib.symbols.storage_init(ptr(buf), buf.length) as number;
@@ -109,38 +111,9 @@ export function storageReadFile(
   userId: string,
   filePath: string
 ): Buffer | null {
-  if (!lib) return readFileFallback(userId, filePath);
-  const userBuf = toBuffer(userId);
-  const pathBuf = toBuffer(filePath);
-
-  // Allocate output pointers
-  const outPtr = new BigInt64Array(1);
-  const outLen = new BigInt64Array(1);
-
-  const result = lib.symbols.storage_read_file(
-    ptr(userBuf),
-    userBuf.length,
-    ptr(pathBuf),
-    pathBuf.length,
-    ptr(outPtr),
-    ptr(outLen)
-  ) as number;
-
-  if (result !== 0) return null;
-
-  const dataPtr = Number(outPtr[0]);
-  const dataLen = Number(outLen[0]);
-
-  // Copy data to a JS buffer then free the Zig allocation
-  const buffer = Buffer.alloc(dataLen);
-  const view = new Uint8Array(
-    // @ts-ignore - reading from raw pointer
-    Bun.mmap(dataPtr, dataLen)
-  );
-  buffer.set(view);
-
-  lib.symbols.storage_free_buffer(dataPtr, dataLen);
-  return buffer;
+  // Always use the JS fallback for reads — the FFI pointer passing
+  // for large files is unreliable with Bun's current FFI implementation
+  return readFileFallback(userId, filePath);
 }
 
 export function storageDeleteFile(userId: string, filePath: string): number {

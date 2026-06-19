@@ -4,12 +4,18 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "3000:3000"
+      - "9930:3000"
+      - "9980:9980"
     environment:
       JWT_SECRET: change-me-in-production
     volumes:
       - mammatus_data:/data
       - mammatus_db:/var/lib/postgresql/data
+    cap_add:
+      - MKNOD
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
     restart: unless-stopped
 
 volumes:

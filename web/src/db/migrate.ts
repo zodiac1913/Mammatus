@@ -54,15 +54,122 @@ export async function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_files_parent_id ON files(parent_id)
   `;
 
-  // OnlyOffice document editing sessions (not WOPI - just tracking)
+  // WOPI access tokens for Collabora
   await db`
-    CREATE TABLE IF NOT EXISTS edit_sessions (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    CREATE TABLE IF NOT EXISTS wopi_tokens (
+      token TEXT PRIMARY KEY,
       file_id UUID NOT NULL REFERENCES files(id),
       user_id UUID NOT NULL REFERENCES users(id),
-      doc_key TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
+  `;
+
+  // User profiles for settings (zip code, avatar, etc.)
+  await db`
+    CREATE TABLE IF NOT EXISTS user_profiles (
+      user_id UUID PRIMARY KEY REFERENCES users(id),
+      avatar_url TEXT,
+      zip_code TEXT,
+      timezone TEXT,
+      max_upload_bytes BIGINT NOT NULL DEFAULT 1073741824,
+      storage_quota_bytes BIGINT NOT NULL DEFAULT 5368709120,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
+  // Add columns if they don't exist (migration for existing installs)
+  await db`
+    ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS max_upload_bytes BIGINT NOT NULL DEFAULT 1073741824
+  `;
+  await db`
+    ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS storage_quota_bytes BIGINT NOT NULL DEFAULT 5368709120
+  `;
+
+  // Chat messages
+  await db`
+    CREATE TABLE IF NOT EXISTS messages (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id),
+      content TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at DESC)
+  `;
+
+  // File shares
+  await db`
+    CREATE TABLE IF NOT EXISTS file_shares (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      file_id UUID NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+      owner_id UUID NOT NULL REFERENCES users(id),
+      shared_with_id UUID REFERENCES users(id),
+      share_token TEXT UNIQUE,
+      permission TEXT NOT NULL DEFAULT 'view',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ
+    )
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_file_shares_file_id ON file_shares(file_id)
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_file_shares_shared_with ON file_shares(shared_with_id)
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_file_shares_token ON file_shares(share_token)
+  `;
+
+  // Public folder storage (shared across all users)
+  await db`
+    CREATE TABLE IF NOT EXISTS public_files (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      uploaded_by UUID NOT NULL REFERENCES users(id),
+      name TEXT NOT NULL,
+      path TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      size BIGINT NOT NULL DEFAULT 0,
+      is_directory BOOLEAN NOT NULL DEFAULT false,
+      parent_id UUID REFERENCES public_files(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_public_files_parent ON public_files(parent_id)
+  `;
+
+  // Favorites
+  await db`
+    CREATE TABLE IF NOT EXISTS favorites (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id),
+      file_id UUID NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(user_id, file_id)
+    )
+  `;
+
+  // Trash (soft delete)
+  await db`
+    CREATE TABLE IF NOT EXISTS trash (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id),
+      file_id UUID NOT NULL REFERENCES files(id),
+      original_parent_id UUID,
+      deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
+  await db`
+    ALTER TABLE files ADD COLUMN IF NOT EXISTS is_trashed BOOLEAN NOT NULL DEFAULT false
   `;
 
   console.log("Migrations complete.");

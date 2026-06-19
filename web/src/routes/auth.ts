@@ -96,12 +96,14 @@ authRoutes.post("/login", async (c) => {
   const { email, password } = await c.req.json();
 
   if (!email || !password) {
-    return c.json({ error: "Email and password are required" }, 400);
+    return c.json({ error: "Email/username and password are required" }, 400);
   }
 
+  // Allow login by email OR username, case-insensitive
+  const loginValue = email.trim().toLowerCase();
   const users = await db`
     SELECT id, email, username, password_hash, is_admin, is_active
-    FROM users WHERE email = ${email}
+    FROM users WHERE LOWER(email) = ${loginValue} OR LOWER(username) = ${loginValue}
   `;
 
   if (users.length === 0) {

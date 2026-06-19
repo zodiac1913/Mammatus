@@ -8,6 +8,8 @@ let currentUser = null;
 let currentParentId = null;
 let breadcrumb = [{ id: null, name: 'Files' }];
 let editorInstance = null;
+let currentPage = 'dashboard';
+let currentViewingFileId = null;
 
 // ============================================================
 // API Helper
@@ -30,6 +32,34 @@ async function api(path, options = {}) {
     throw new Error(data.error || 'Request failed');
   }
   return data;
+}
+
+// ============================================================
+// Navigation
+// ============================================================
+
+function navigateTo(page) {
+  currentPage = page;
+  localStorage.setItem('mammatus_page', page);
+
+  // Hide all pages
+  document.querySelectorAll('.page').forEach(p => p.style.display = 'none');
+
+  // Show target page
+  document.getElementById(`page-${page}`).style.display = 'block';
+
+  // Update nav active state
+  document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
+  const activeLink = document.querySelector(`.nav-link[data-page="${page}"]`);
+  if (activeLink) activeLink.classList.add('active');
+
+  // Load page data
+  if (page === 'dashboard') loadDashboard();
+  if (page === 'files') loadFiles();
+  if (page === 'files' || page === 'dashboard') loadStorageInfo();
+  if (page === 'admin') loadAdminData();
+  if (page === 'public') loadPublicFiles();
+  if (page === 'shared') loadSharedFiles();
 }
 
 // ============================================================
@@ -97,9 +127,9 @@ function logout() {
   token = null;
   currentUser = null;
   localStorage.removeItem('mammatus_token');
-  document.getElementById('main-screen').style.display = 'none';
-  document.getElementById('admin-screen').style.display = 'none';
-  document.getElementById('editor-screen').style.display = 'none';
+  localStorage.removeItem('mammatus_page');
+  if (chatInterval) { clearInterval(chatInterval); chatInterval = null; }
+  document.getElementById('app-shell').style.display = 'none';
   document.getElementById('auth-screen').style.display = '';
 }
 
@@ -109,9 +139,7 @@ function logout() {
 
 async function showApp() {
   document.getElementById('auth-screen').style.display = 'none';
-  document.getElementById('admin-screen').style.display = 'none';
-  document.getElementById('editor-screen').style.display = 'none';
-  document.getElementById('main-screen').style.display = '';
+  document.getElementById('app-shell').style.display = '';
 
   if (!currentUser) {
     try {
@@ -123,28 +151,86 @@ async function showApp() {
     }
   }
 
-  document.getElementById('user-info').textContent = `${currentUser.username}`;
-  document.getElementById('admin-btn').style.display = currentUser.is_admin ? '' : 'none';
+  document.getElementById('user-info').textContent = currentUser.username;
+  document.getElementById('nav-admin').style.display = currentUser.is_admin ? '' : 'none';
+  document.getElementById('dropdown-admin').style.display = currentUser.is_admin ? '' : 'none';
 
-  loadFiles();
+  initDragDrop();
+  let savedPage = localStorage.getItem('mammatus_page') || 'dashboard';
+  // Non-admins can't go to admin page
+  if (savedPage === 'admin' && !currentUser.is_admin) {
+    savedPage = 'dashboard';
+  }
+  navigateTo(savedPage);
+}
+
+// ============================================================
+// Dashboard
+// ============================================================
+
+async function loadDashboard() {
+  try {
+    const data = await api('/api/files?recent=true');
+    renderRecentFiles(data.files);
+  } catch (err) {
+    console.error('Failed to load dashboard:', err);
+  }
+  loadWeather();
+  loadStorageInfo();
+  loadChat();
+  startChatPolling();
+}
+
+function renderRecentFiles(files) {
+  const el = document.getElementById('recent-files');
+
+  if (!files || files.length === 0) {
+    el.innerHTML = '<p class="widget-placeholder">No files yet. Go to Files to upload some.</p>';
+    return;
+  }
+
+  // Show last 10 files
+  const recent = files.slice(0, 10);
+  el.innerHTML = recent.map(f => `
+    <div class="recent-file-item" ondblclick="${f.is_directory ? '' : `openFile('${f.id}', '${f.name}', '${f.mime_type}')`}">
+      <span class="icon">${f.is_directory ? '📁' : getFileIcon(f.mime_type)}</span>
+      <span class="name">${f.name}</span>
+      <span class="meta">${timeAgo(f.updated_at)}</span>
+    </div>
+  `).join('');
+}
+
+function timeAgo(dateStr) {
+  const date = new Date(dateStr);
+  const now = new Date();
+  const seconds = Math.floor((now - date) / 1000);
+
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
+  return date.toLocaleDateString();
 }
 
 // ============================================================
 // Files
 // ============================================================
 
-function showFiles() {
-  document.getElementById('admin-screen').style.display = 'none';
-  document.getElementById('editor-screen').style.display = 'none';
-  document.getElementById('main-screen').style.display = '';
-  loadFiles();
-}
-
 async function loadFiles() {
-  const params = currentParentId ? `?parent_id=${currentParentId}` : '';
-  const data = await api(`/api/files${params}`);
-  renderFiles(data.files);
-  renderBreadcrumb();
+  try {
+    const params = currentParentId ? `?parent_id=${currentParentId}` : '';
+    const data = await api(`/api/files${params}`);
+    renderFiles(data.files);
+    renderBreadcrumb();
+  } catch (err) {
+    console.error('Failed to load files:', err);
+    document.getElementById('file-list').innerHTML = `
+      <div class="empty-state">
+        <div class="icon">⚠️</div>
+        <p>Failed to load files: ${err.message}</p>
+      </div>
+    `;
+  }
 }
 
 function renderBreadcrumb() {
@@ -165,40 +251,247 @@ function navigateBreadcrumb(index) {
   loadFiles();
 }
 
-function renderFiles(files) {
-  const el = document.getElementById('file-list');
+let allFiles = []; // Store all files for filtering
+let currentSort = { field: 'name', asc: true };
+
+async function loadFiles() {
+  try {
+    const params = currentParentId ? `?parent_id=${currentParentId}` : '';
+    const data = await api(`/api/files${params}`);
+    allFiles = data.files;
+    filterFiles();
+    renderBreadcrumb();
+  } catch (err) {
+    console.error('Failed to load files:', err);
+    document.getElementById('file-table-body').innerHTML = `
+      <tr><td colspan="6" class="empty-state"><p>⚠️ Failed to load files: ${err.message}</p></td></tr>
+    `;
+  }
+}
+
+function filterFiles() {
+  const search = (document.getElementById('file-search-input')?.value || '').toLowerCase();
+  const typeFilter = document.getElementById('filter-type')?.value || '';
+  const modifiedFilter = document.getElementById('filter-modified')?.value || '';
+
+  let filtered = [...allFiles];
+
+  // Search filter
+  if (search) {
+    filtered = filtered.filter(f => f.name.toLowerCase().includes(search));
+  }
+
+  // Type filter
+  if (typeFilter) {
+    filtered = filtered.filter(f => {
+      if (typeFilter === 'folder') return f.is_directory;
+      if (typeFilter === 'document') return /\.(docx?|odt|rtf)$/i.test(f.name);
+      if (typeFilter === 'spreadsheet') return /\.(xlsx?|ods|csv)$/i.test(f.name);
+      if (typeFilter === 'presentation') return /\.(pptx?|odp)$/i.test(f.name);
+      if (typeFilter === 'image') return f.mime_type?.startsWith('image/');
+      if (typeFilter === 'audio') return f.mime_type?.startsWith('audio/');
+      if (typeFilter === 'video') return f.mime_type?.startsWith('video/');
+      if (typeFilter === 'pdf') return /\.pdf$/i.test(f.name);
+      if (typeFilter === 'text') return /\.(txt|md|json|xml|yaml|yml|js|ts|py|sh|conf|html|css)$/i.test(f.name);
+      return true;
+    });
+  }
+
+  // Modified filter
+  if (modifiedFilter) {
+    const now = new Date();
+    filtered = filtered.filter(f => {
+      const mod = new Date(f.updated_at);
+      const diffMs = now - mod;
+      if (modifiedFilter === 'today') return diffMs < 86400000;
+      if (modifiedFilter === 'week') return diffMs < 604800000;
+      if (modifiedFilter === 'month') return diffMs < 2592000000;
+      if (modifiedFilter === 'year') return diffMs < 31536000000;
+      return true;
+    });
+  }
+
+  // Sort
+  filtered.sort((a, b) => {
+    // Folders always first
+    if (a.is_directory && !b.is_directory) return -1;
+    if (!a.is_directory && b.is_directory) return 1;
+
+    let cmp = 0;
+    if (currentSort.field === 'name') {
+      cmp = a.name.localeCompare(b.name);
+    } else if (currentSort.field === 'size') {
+      cmp = Number(a.size || 0) - Number(b.size || 0);
+    } else if (currentSort.field === 'modified') {
+      cmp = new Date(a.updated_at) - new Date(b.updated_at);
+    }
+    return currentSort.asc ? cmp : -cmp;
+  });
+
+  renderFileTable(filtered);
+}
+
+function sortFiles(field) {
+  if (currentSort.field === field) {
+    currentSort.asc = !currentSort.asc;
+  } else {
+    currentSort.field = field;
+    currentSort.asc = true;
+  }
+  filterFiles();
+}
+
+function getFileTypeLabel(file) {
+  if (file.is_directory) return 'Folder';
+  const ext = (file.name || file.file_name || '').split('.').pop()?.toLowerCase();
+  if (['docx','doc','odt','rtf'].includes(ext)) return 'Document';
+  if (['xlsx','xls','ods','csv'].includes(ext)) return 'Spreadsheet';
+  if (['pptx','ppt','odp'].includes(ext)) return 'Presentation';
+  if (file.mime_type?.startsWith('image/')) return 'Image';
+  if (file.mime_type?.startsWith('audio/')) return 'Audio';
+  if (file.mime_type?.startsWith('video/')) return 'Video';
+  if (ext === 'pdf') return 'PDF';
+  if (isTextFile(ext)) return 'Text';
+  return 'File';
+}
+
+function renderFileTable(files) {
+  const tbody = document.getElementById('file-table-body');
 
   if (files.length === 0) {
-    el.innerHTML = `
-      <div class="empty-state">
-        <div class="icon">📂</div>
-        <p>No files yet. Upload something or create a folder.</p>
-      </div>
+    tbody.innerHTML = `
+      <tr><td colspan="6" style="text-align:center;padding:3rem;color:#666">
+        <i class="bi bi-folder2-open" style="font-size:2rem;display:block;margin-bottom:0.5rem"></i>
+        No files here. Upload or drag and drop.
+      </td></tr>
     `;
     return;
   }
 
-  el.innerHTML = files
-    .map(
-      (f) => `
-    <div class="file-item" ondblclick="${f.is_directory ? `openFolder('${f.id}', '${f.name}')` : `openFile('${f.id}', '${f.name}', '${f.mime_type}')`}">
-      <span class="icon">${f.is_directory ? '📁' : getFileIcon(f.mime_type)}</span>
-      <span class="name">${f.name}</span>
-      <span class="meta">${f.is_directory ? '' : formatSize(f.size)}</span>
-      <span class="actions">
-        ${!f.is_directory ? `<button onclick="downloadFile('${f.id}', event)">⬇️</button>` : ''}
-        ${!f.is_directory && isEditable(f.mime_type, f.name) ? `<button onclick="openFile('${f.id}', '${f.name}', '${f.mime_type}'); event.stopPropagation();">✏️</button>` : ''}
-        <button onclick="deleteItem('${f.id}', event)">🗑️</button>
-      </span>
-    </div>
-  `
-    )
-    .join('');
+  tbody.innerHTML = files.map(f => `
+    <tr data-id="${f.id}">
+      <td class="col-check"><input type="checkbox" class="file-checkbox" data-id="${f.id}"></td>
+      <td class="col-actions">
+        <div class="file-actions-cell">
+          <button class="action-dropdown-btn" onclick="toggleFileMenu(event, '${f.id}', '${f.name}', '${f.mime_type}', ${f.is_directory})" title="Actions">
+            <i class="bi bi-arrow-down-square"></i>
+          </button>
+        </div>
+      </td>
+      <td class="col-name">
+        <div class="file-name-cell" ondblclick="${f.is_directory ? `openFolder('${f.id}', '${f.name}')` : `openFile('${f.id}', '${f.name}', '${f.mime_type}')`}">
+          <span class="file-icon">${f.is_directory ? '<i class="bi bi-folder-fill" style="color:#f0c040"></i>' : getFileIconHtml(f)}</span>
+          <span class="file-label">${f.name}</span>
+        </div>
+      </td>
+      <td class="col-type">${getFileTypeLabel(f)}</td>
+      <td class="col-size">${f.is_directory ? (f.folder_size ? formatSize(f.folder_size) : '—') : formatSize(f.size)}</td>
+      <td class="col-modified">${timeAgo(f.updated_at)}</td>
+    </tr>
+  `).join('');
+}
+
+function getFileIconHtml(f) {
+  const mime = f.mime_type || '';
+  const ext = f.name.split('.').pop()?.toLowerCase();
+  if (mime.startsWith('image/')) return '<i class="bi bi-file-earmark-image" style="color:#9b59b6"></i>';
+  if (mime.startsWith('audio/')) return '<i class="bi bi-file-earmark-music" style="color:#1abc9c"></i>';
+  if (mime.startsWith('video/')) return '<i class="bi bi-file-earmark-play" style="color:#e74c3c"></i>';
+  if (['docx','doc','odt','rtf'].includes(ext)) return '<i class="bi bi-file-earmark-word" style="color:#2980b9"></i>';
+  if (['xlsx','xls','ods','csv'].includes(ext)) return '<i class="bi bi-file-earmark-spreadsheet" style="color:#27ae60"></i>';
+  if (['pptx','ppt','odp'].includes(ext)) return '<i class="bi bi-file-earmark-slides" style="color:#e67e22"></i>';
+  if (ext === 'pdf') return '<i class="bi bi-file-earmark-pdf" style="color:#c0392b"></i>';
+  if (isTextFile(ext)) return '<i class="bi bi-file-earmark-code" style="color:#3498db"></i>';
+  return '<i class="bi bi-file-earmark" style="color:#888"></i>';
+}
+
+function toggleSelectAll() {
+  const checked = document.getElementById('select-all-files').checked;
+  document.querySelectorAll('.file-checkbox').forEach(cb => { cb.checked = checked; });
+}
+
+async function toggleTrash() {
+  try {
+    const data = await api('/api/files/trash');
+    const files = data.files || [];
+    
+    const html = `
+      <div class="modal-overlay" id="trash-modal" onclick="if(event.target===this)this.remove()">
+        <div class="modal-box" style="min-width:500px;max-height:80vh;overflow-y:auto">
+          <h2><i class="bi bi-trash3"></i> Trash</h2>
+          ${files.length === 0 ? '<p style="color:#888">Trash is empty</p>' : `
+            <div style="margin-bottom:1rem">
+              <button onclick="emptyTrash()" style="background:#c0392b">Empty Trash</button>
+            </div>
+            <table style="width:100%;border-collapse:collapse">
+              ${files.map(f => `
+                <tr style="border-bottom:1px solid #2a2a2a">
+                  <td style="padding:0.5rem">${f.name}</td>
+                  <td style="padding:0.5rem;color:#888">${timeAgo(f.deleted_at)}</td>
+                  <td style="padding:0.5rem">
+                    <button onclick="restoreFromTrash('${f.file_id}')" style="font-size:0.8rem;padding:0.3rem 0.6rem">Restore</button>
+                    <button onclick="permanentDelete('${f.file_id}')" style="font-size:0.8rem;padding:0.3rem 0.6rem;background:#c0392b">Delete</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </table>
+          `}
+          <div style="margin-top:1rem;text-align:right">
+            <button onclick="document.getElementById('trash-modal').remove()">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.insertAdjacentHTML('beforeend', html);
+  } catch (err) {
+    showNotification('Failed to load trash: ' + err.message, 'error');
+  }
+}
+
+async function restoreFromTrash(fileId) {
+  try {
+    await api(`/api/files/trash/${fileId}/restore`, { method: 'POST' });
+    document.getElementById('trash-modal').remove();
+    loadFiles();
+    showNotification('File restored', 'success');
+  } catch (err) {
+    showNotification('Restore failed: ' + err.message, 'error');
+  }
+}
+
+async function permanentDelete(fileId) {
+  if (!confirm('Permanently delete? Cannot be undone.')) return;
+  try {
+    await api(`/api/files/trash/${fileId}`, { method: 'DELETE' });
+    document.getElementById('trash-modal').remove();
+    toggleTrash(); // Refresh trash list
+  } catch (err) {
+    showNotification('Delete failed: ' + err.message, 'error');
+  }
+}
+
+async function emptyTrash() {
+  if (!confirm('Empty all trash? Cannot be undone.')) return;
+  try {
+    await api('/api/files/trash/empty', { method: 'POST' });
+    document.getElementById('trash-modal').remove();
+    showNotification('Trash emptied', 'success');
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
+// Keep the old renderFiles as alias for compatibility
+function renderFiles(files) {
+  allFiles = files;
+  filterFiles();
 }
 
 function getFileIcon(mimeType) {
   if (!mimeType) return '📄';
   if (mimeType.startsWith('image/')) return '🖼️';
+  if (mimeType.startsWith('audio/')) return '🎵';
+  if (mimeType.startsWith('video/')) return '🎬';
   if (mimeType.includes('spreadsheet') || mimeType.includes('excel')) return '📊';
   if (mimeType.includes('presentation') || mimeType.includes('powerpoint')) return '📽️';
   if (mimeType.includes('document') || mimeType.includes('word')) return '📝';
@@ -208,6 +501,7 @@ function getFileIcon(mimeType) {
 }
 
 function formatSize(bytes) {
+  bytes = Number(bytes);
   if (!bytes || bytes === 0) return '';
   const units = ['B', 'KB', 'MB', 'GB'];
   let i = 0;
@@ -219,10 +513,16 @@ function formatSize(bytes) {
   return `${size.toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
 }
 
-// Check if a file can be edited in OnlyOffice
+// Check if a file can be edited (shows edit button)
 function isEditable(mimeType, filename) {
   const ext = filename.split('.').pop()?.toLowerCase();
   return isOfficeFile(ext) || isTextFile(ext);
+}
+
+// Check if a file can be opened in any viewer
+function isOpenable(mimeType, filename) {
+  const ext = filename.split('.').pop()?.toLowerCase();
+  return isOfficeFile(ext) || isTextFile(ext) || isPdf(ext, mimeType) || isImageFile(ext, mimeType) || isAudioFile(ext, mimeType) || isVideoFile(ext, mimeType);
 }
 
 function isOfficeFile(ext) {
@@ -254,35 +554,123 @@ async function openFile(id, name, mimeType) {
   const ext = name.split('.').pop()?.toLowerCase();
 
   if (isTextFile(ext)) {
-    // Use built-in text editor
     await openTextEditor(id, name);
-    return;
-  }
-
-  if (isOfficeFile(ext)) {
-    // Use OnlyOffice
+  } else if (isOfficeFile(ext)) {
     await openOnlyOffice(id, name);
-    return;
+  } else if (isPdf(ext, mimeType)) {
+    openPdfViewer(id, name);
+  } else if (isImageFile(ext, mimeType)) {
+    openImageViewer(id, name);
+  } else if (isAudioFile(ext, mimeType)) {
+    openAudioPlayer(id, name);
+  } else if (isVideoFile(ext, mimeType)) {
+    openVideoPlayer(id, name);
+  } else {
+    downloadFile(id);
   }
+}
 
-  // Fallback: download
-  downloadFile(id);
+function isPdf(ext, mimeType) {
+  return ext === 'pdf' || (mimeType && mimeType.includes('pdf'));
+}
+
+function getViewUrl(id) {
+  return `${API}/api/files/${id}/view?token=${token}`;
+}
+
+function openPdfViewer(id, name) {
+  currentViewingFileId = id;
+  document.getElementById('editor-screen').style.display = '';
+  document.getElementById('editor-filename').textContent = name;
+  document.getElementById('editor-download-btn').style.display = '';
+
+  const editorEl = document.getElementById('onlyoffice-editor');
+  editorEl.innerHTML = `
+    <iframe src="${getViewUrl(id)}#toolbar=1" style="width:100%;height:calc(100vh - 50px);border:none;background:#333;"></iframe>
+  `;
+}
+
+function isImageFile(ext, mimeType) {
+  const imageExts = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'ico'];
+  return imageExts.includes(ext) || (mimeType && mimeType.startsWith('image/'));
+}
+
+function isAudioFile(ext, mimeType) {
+  const audioExts = ['mp3', 'ogg', 'wav', 'flac', 'aac', 'm4a', 'wma', 'opus'];
+  return audioExts.includes(ext) || (mimeType && mimeType.startsWith('audio/'));
+}
+
+function isVideoFile(ext, mimeType) {
+  const videoExts = ['mp4', 'webm', 'mov', 'avi', 'mkv', 'ogv', 'm4v'];
+  return videoExts.includes(ext) || (mimeType && mimeType.startsWith('video/'));
+}
+
+function openImageViewer(id, name) {
+  currentViewingFileId = id;
+  document.getElementById('editor-screen').style.display = '';
+  document.getElementById('editor-filename').textContent = name;
+  document.getElementById('editor-download-btn').style.display = '';
+
+  const editorEl = document.getElementById('onlyoffice-editor');
+  editorEl.innerHTML = `
+    <div class="media-viewer">
+      <img src="${getViewUrl(id)}" alt="${name}" style="max-width:100%;max-height:100%;object-fit:contain;">
+    </div>
+  `;
+}
+
+function openAudioPlayer(id, name) {
+  currentViewingFileId = id;
+  document.getElementById('editor-screen').style.display = '';
+  document.getElementById('editor-filename').textContent = name;
+  document.getElementById('editor-download-btn').style.display = '';
+
+  const editorEl = document.getElementById('onlyoffice-editor');
+  editorEl.innerHTML = `
+    <div class="media-viewer">
+      <div class="audio-player-container">
+        <div class="audio-icon">🎵</div>
+        <h3>${name}</h3>
+        <audio controls autoplay src="${getViewUrl(id)}" style="width:100%;max-width:500px;margin-top:1rem;">
+          Your browser does not support the audio element.
+        </audio>
+      </div>
+    </div>
+  `;
+}
+
+function openVideoPlayer(id, name) {
+  currentViewingFileId = id;
+  document.getElementById('editor-screen').style.display = '';
+  document.getElementById('editor-filename').textContent = name;
+  document.getElementById('editor-download-btn').style.display = '';
+
+  const editorEl = document.getElementById('onlyoffice-editor');
+  editorEl.innerHTML = `
+    <div class="media-viewer">
+      <video controls autoplay src="${getViewUrl(id)}" style="max-width:100%;max-height:100%;">
+        Your browser does not support the video element.
+      </video>
+    </div>
+  `;
+}
+
+function downloadCurrentFile() {
+  if (currentViewingFileId) {
+    downloadFile(currentViewingFileId);
+  }
 }
 
 async function openTextEditor(id, name) {
   try {
-    // Fetch file content
     const response = await fetch(`${API}/api/files/${id}/download`, {
       headers: { 'Authorization': `Bearer ${token}` },
     });
     const content = await response.text();
 
-    // Show editor screen
-    document.getElementById('main-screen').style.display = 'none';
     document.getElementById('editor-screen').style.display = '';
     document.getElementById('editor-filename').textContent = name;
 
-    // Create a textarea-based editor
     const editorEl = document.getElementById('onlyoffice-editor');
     editorEl.innerHTML = `
       <div class="text-editor-container">
@@ -294,7 +682,6 @@ async function openTextEditor(id, name) {
       </div>
     `;
 
-    // Auto-save on Ctrl+S
     document.getElementById('text-editor-content').addEventListener('keydown', function(e) {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault();
@@ -318,11 +705,9 @@ async function saveTextFile(fileId) {
   statusEl.textContent = 'Saving...';
 
   try {
+    const filename = document.getElementById('editor-filename').textContent;
     const blob = new Blob([content], { type: 'text/plain' });
     const formData = new FormData();
-
-    // Get file info to know the filename
-    const filename = document.getElementById('editor-filename').textContent;
     formData.append('file', blob, filename);
     if (currentParentId) {
       formData.append('parent_id', currentParentId);
@@ -345,53 +730,41 @@ async function openOnlyOffice(id, name) {
   try {
     const data = await api(`/wopi/session/${id}`, { method: 'POST' });
 
-    // Load OnlyOffice editor API script if not already loaded
-    await loadOnlyOfficeScript(data.onlyofficeUrl);
-
     // Show editor screen
-    document.getElementById('main-screen').style.display = 'none';
     document.getElementById('editor-screen').style.display = '';
     document.getElementById('editor-filename').textContent = name;
+    document.getElementById('editor-download-btn').style.display = 'none';
 
-    // Clear previous editor
-    document.getElementById('onlyoffice-editor').innerHTML = '';
-
-    // Create the editor
-    editorInstance = new DocsAPI.DocEditor('onlyoffice-editor', data.config);
+    // Load Collabora in an iframe with the access token in a form POST
+    const editorEl = document.getElementById('onlyoffice-editor');
+    const formId = 'collabora-form-' + Date.now();
+    editorEl.innerHTML = `
+      <iframe name="collabora-frame" style="width:100%;height:calc(100vh - 50px);border:none;"></iframe>
+      <form id="${formId}" action="${data.editor_url}" method="POST" target="collabora-frame" style="display:none">
+        <input name="access_token" value="${data.token}">
+        <input name="access_token_ttl" value="${data.token_ttl}">
+      </form>
+    `;
+    document.getElementById(formId).submit();
   } catch (err) {
     alert('Failed to open editor: ' + err.message);
   }
 }
 
-function loadOnlyOfficeScript(onlyofficeUrl) {
-  return new Promise((resolve, reject) => {
-    if (window.DocsAPI) {
-      resolve();
-      return;
-    }
-
-    const script = document.createElement('script');
-    // Load via our proxy (OnlyOffice nginx at port 80 serves this)
-    script.src = `/web-apps/apps/api/documents/api.js`;
-    script.onload = resolve;
-    script.onerror = () => reject(new Error('Failed to load OnlyOffice editor'));
-    document.head.appendChild(script);
-  });
+function loadOnlyOfficeScript() {
+  // No longer needed — Collabora uses iframe
+  return Promise.resolve();
 }
 
 function closeEditor() {
   if (editorInstance) {
-    try {
-      editorInstance.destroyEditor();
-    } catch (e) {
-      // Editor may already be destroyed
-    }
+    try { editorInstance.destroyEditor(); } catch (e) {}
     editorInstance = null;
   }
   document.getElementById('onlyoffice-editor').innerHTML = '';
   document.getElementById('editor-screen').style.display = 'none';
-  document.getElementById('main-screen').style.display = '';
-  loadFiles(); // Refresh file list (size may have changed)
+  if (currentPage === 'files') loadFiles();
+  if (currentPage === 'dashboard') loadDashboard();
 }
 
 async function createFolder() {
@@ -413,20 +786,13 @@ async function uploadFile(e) {
   const files = e.target.files;
   if (!files.length) return;
 
+  clearFolderCache();
   for (const file of files) {
-    const formData = new FormData();
-    formData.append('file', file);
-    if (currentParentId) {
-      formData.append('parent_id', currentParentId);
-    }
-
-    try {
-      await api('/api/files/upload', {
-        method: 'POST',
-        body: formData,
-      });
-    } catch (err) {
-      alert(`Failed to upload ${file.name}: ${err.message}`);
+    const relativePath = file.webkitRelativePath || file.name;
+    if (relativePath.includes('/')) {
+      await uploadFileWithPath(file, relativePath, currentParentId);
+    } else {
+      await uploadSingleFile(file, currentParentId);
     }
   }
 
@@ -436,7 +802,7 @@ async function uploadFile(e) {
 
 function downloadFile(id, event) {
   if (event) event.stopPropagation();
-  window.open(`${API}/api/files/${id}/download`, '_blank');
+  window.open(`${API}/api/files/${id}/view?token=${token}&download=1`, '_blank');
 }
 
 async function deleteItem(id, event) {
@@ -452,16 +818,293 @@ async function deleteItem(id, event) {
 }
 
 // ============================================================
+// Drag and Drop Upload
+// ============================================================
+
+let dragCounter = 0;
+let dragDropInitialized = false;
+
+function initDragDrop() {
+  if (dragDropInitialized) return;
+  dragDropInitialized = true;
+
+  const filesPage = document.getElementById('page-files');
+  const overlay = document.getElementById('drop-overlay');
+
+  filesPage.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragCounter++;
+    overlay.style.display = '';
+  });
+
+  filesPage.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    dragCounter--;
+    if (dragCounter === 0) {
+      overlay.style.display = 'none';
+    }
+  });
+
+  filesPage.addEventListener('dragover', (e) => {
+    e.preventDefault();
+  });
+
+  filesPage.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragCounter = 0;
+    overlay.style.display = 'none';
+
+    const items = e.dataTransfer.items;
+    let handled = false;
+
+    if (items && items.length > 0) {
+      // Try webkitGetAsEntry for folder support
+      const entries = [];
+      for (let i = 0; i < items.length; i++) {
+        const entry = items[i].webkitGetAsEntry?.();
+        if (entry) {
+          entries.push(entry);
+        }
+      }
+
+      if (entries.length > 0 && entries.some(e => e.isDirectory)) {
+        clearFolderCache();
+        await processEntries(entries, currentParentId);
+        loadFiles();
+        return;
+      }
+    }
+
+    // Fallback: plain file drop
+    const files = e.dataTransfer.files;
+    if (!files.length) return;
+
+    clearFolderCache();
+    for (const file of files) {
+      // Check if file has a relative path (from folder drop)
+      const relativePath = file.webkitRelativePath || file.name;
+      if (relativePath.includes('/')) {
+        await uploadFileWithPath(file, relativePath, currentParentId);
+      } else {
+        await uploadSingleFile(file, currentParentId);
+      }
+    }
+
+    loadFiles();
+  });
+}
+
+// Recursively process dropped entries (files and folders)
+async function processEntries(entries, parentId) {
+  for (const entry of entries) {
+    if (entry.isFile) {
+      const file = await getFileFromEntry(entry);
+      await uploadSingleFile(file, parentId);
+    } else if (entry.isDirectory) {
+      // Create the folder first
+      const folderId = await createFolderForUpload(entry.name, parentId);
+      if (folderId) {
+        // Read folder contents and recurse
+        const children = await readDirectoryEntries(entry);
+        await processEntries(children, folderId);
+      }
+    }
+  }
+}
+
+function getFileFromEntry(entry) {
+  return new Promise((resolve, reject) => {
+    entry.file(resolve, reject);
+  });
+}
+
+function readDirectoryEntries(dirEntry) {
+  return new Promise((resolve, reject) => {
+    const reader = dirEntry.createReader();
+    const allEntries = [];
+
+    function readBatch() {
+      reader.readEntries((entries) => {
+        if (entries.length === 0) {
+          resolve(allEntries);
+        } else {
+          allEntries.push(...entries);
+          readBatch(); // Keep reading until empty (batched API)
+        }
+      }, reject);
+    }
+
+    readBatch();
+  });
+}
+
+async function createFolderForUpload(name, parentId) {
+  try {
+    const data = await api('/api/files/mkdir', {
+      method: 'POST',
+      body: { name, parent_id: parentId },
+    });
+    return data.file.id;
+  } catch (err) {
+    console.error(`Failed to create folder "${name}":`, err);
+    return null;
+  }
+}
+
+const CHUNK_SIZE = 10 * 1024 * 1024; // 10MB chunks
+
+async function uploadSingleFile(file, parentId) {
+  const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+
+  try {
+    showUploadProgress(file.name, 0);
+
+    for (let i = 0; i < totalChunks; i++) {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(start + CHUNK_SIZE, file.size);
+      const chunk = file.slice(start, end);
+
+      const res = await fetch(`${API}/api/upload`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'x-file-name': file.name,
+          'x-chunk-index': String(i),
+          'x-total-chunks': String(totalChunks),
+          'x-parent-id': parentId || '',
+          'x-mime-type': file.type || 'application/octet-stream',
+          'x-total-size': String(file.size),
+        },
+        body: chunk,
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || `Chunk ${i} failed (${res.status})`);
+      }
+
+      const pct = Math.round(((i + 1) / totalChunks) * 100);
+      showUploadProgress(file.name, pct);
+    }
+
+    hideUploadProgress();
+    if (file.size > CHUNK_SIZE) {
+      showNotification(`Uploaded: ${file.name}`, 'success');
+    }
+  } catch (err) {
+    hideUploadProgress();
+    console.error(`Failed to upload ${file.name}:`, err);
+    showNotification(`Upload failed: ${file.name} — ${err.message}`, 'error');
+  }
+}
+
+function showNotification(message, type = 'info') {
+  const notif = document.createElement('div');
+  notif.className = `notification notification-${type}`;
+  notif.innerHTML = `<span>${message}</span><button onclick="this.parentElement.remove()" aria-label="Dismiss">✕</button>`;
+  
+  let container = document.getElementById('notification-container');
+  if (!container) {
+    container = document.createElement('div');
+    container.id = 'notification-container';
+    container.className = 'notification-container';
+    document.body.appendChild(container);
+  }
+  container.appendChild(notif);
+  
+  // Auto-dismiss after 8 seconds
+  setTimeout(() => { if (notif.parentElement) notif.remove(); }, 8000);
+}
+
+function showUploadProgress(filename, percent) {
+  let bar = document.getElementById('upload-progress-bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'upload-progress-bar';
+    bar.className = 'upload-progress';
+    bar.innerHTML = `
+      <div class="upload-progress-info">
+        <span class="upload-progress-name"></span>
+        <span class="upload-progress-pct"></span>
+      </div>
+      <div class="upload-progress-track"><div class="upload-progress-fill"></div></div>
+    `;
+    document.body.appendChild(bar);
+  }
+  bar.style.display = '';
+  bar.querySelector('.upload-progress-name').textContent = filename;
+  bar.querySelector('.upload-progress-pct').textContent = `${percent}%`;
+  bar.querySelector('.upload-progress-fill').style.width = `${percent}%`;
+}
+
+function hideUploadProgress() {
+  const bar = document.getElementById('upload-progress-bar');
+  if (bar) bar.style.display = 'none';
+}
+
+// Cache for folder IDs created during batch upload
+let folderCache = {};
+
+async function uploadFileWithPath(file, relativePath, rootParentId) {
+  const parts = relativePath.split('/');
+  const fileName = parts.pop(); // Last part is the actual filename
+  
+  // Create each folder in the path
+  let parentId = rootParentId;
+  let pathSoFar = '';
+
+  for (const folderName of parts) {
+    pathSoFar += (pathSoFar ? '/' : '') + folderName;
+    const cacheKey = `${parentId || 'root'}/${folderName}`;
+
+    if (folderCache[cacheKey]) {
+      parentId = folderCache[cacheKey];
+    } else {
+      const folderId = await createFolderForUpload(folderName, parentId);
+      if (folderId) {
+        folderCache[cacheKey] = folderId;
+        parentId = folderId;
+      } else {
+        // Folder might already exist — try to find it
+        try {
+          const params = parentId ? `?parent_id=${parentId}` : '';
+          const data = await api(`/api/files${params}`);
+          const existing = data.files.find(f => f.name === folderName && f.is_directory);
+          if (existing) {
+            folderCache[cacheKey] = existing.id;
+            parentId = existing.id;
+          } else {
+            console.error(`Could not create or find folder: ${folderName}`);
+            return;
+          }
+        } catch (err) {
+          console.error(`Error finding folder ${folderName}:`, err);
+          return;
+        }
+      }
+    }
+  }
+
+  // Upload the file into the final folder
+  const renamedFile = new File([file], fileName, { type: file.type });
+  await uploadSingleFile(renamedFile, parentId);
+}
+
+// Clear folder cache before a new batch
+function clearFolderCache() {
+  folderCache = {};
+}
+
+// ============================================================
 // Admin
 // ============================================================
 
-async function showAdmin() {
-  document.getElementById('main-screen').style.display = 'none';
-  document.getElementById('admin-screen').style.display = '';
-  await loadAdminData();
-}
-
 async function loadAdminData() {
+  // Double-check admin status
+  if (!currentUser?.is_admin) {
+    navigateTo('dashboard');
+    return;
+  }
   const [settingsData, usersData] = await Promise.all([
     api('/api/admin/settings'),
     api('/api/admin/users'),
@@ -558,6 +1201,466 @@ async function createUser(e) {
 }
 
 // ============================================================
+// File Action Dropdown Menu
+// ============================================================
+
+let activeFileMenu = null;
+
+function toggleFileMenu(event, fileId, fileName, mimeType, isDir) {
+  event.stopPropagation();
+  closeFileMenu();
+
+  const btn = event.currentTarget;
+  const rect = btn.getBoundingClientRect();
+
+  const menu = document.createElement('div');
+  menu.className = 'file-context-menu';
+  menu.style.top = `${rect.bottom + 4}px`;
+  menu.style.left = `${rect.left}px`;
+
+  const items = [
+    { icon: 'bi-star', label: 'Add to favorites', action: () => addToFavorites(fileId) },
+    { icon: 'bi-info-circle', label: 'Details', action: () => showFileDetails(fileId) },
+    { icon: 'bi-eye', label: 'Manage View', action: () => manageView(fileId) },
+    { divider: true },
+    { icon: 'bi-pencil-square', label: 'Rename', action: () => renameFile(fileId, fileName) },
+    { icon: 'bi-share', label: 'Share', action: () => showShareModal(fileId, fileName) },
+    { icon: 'bi-folder-symlink', label: 'Move or copy', action: () => moveOrCopy(fileId) },
+  ];
+
+  if (!isDir) {
+    items.push({ divider: true });
+    items.push({ icon: 'bi-download', label: 'Download', action: () => downloadFile(fileId) });
+  }
+
+  items.push({ divider: true });
+  items.push({ icon: 'bi-trash3', label: 'Delete', action: () => deleteItem(fileId), danger: true });
+
+  menu.innerHTML = items.map(item => {
+    if (item.divider) return '<div class="context-menu-divider"></div>';
+    if (item.submenu) {
+      return `
+        <div class="context-menu-item has-submenu">
+          <i class="bi ${item.icon}"></i> ${item.label} <i class="bi bi-chevron-right submenu-arrow"></i>
+          <div class="context-submenu">
+            ${item.submenu.map((sub, i) => `<div class="context-menu-item" data-submenu="${fileId}-${i}">${sub.label}</div>`).join('')}
+          </div>
+        </div>
+      `;
+    }
+    return `<div class="context-menu-item${item.danger ? ' danger' : ''}" data-action="${item.label}"><i class="bi ${item.icon}"></i> ${item.label}</div>`;
+  }).join('');
+
+  document.body.appendChild(menu);
+  activeFileMenu = menu;
+
+  // Attach event listeners
+  menu.querySelectorAll('.context-menu-item[data-action]').forEach(el => {
+    el.addEventListener('click', () => {
+      const label = el.dataset.action;
+      const item = items.find(i => i.label === label);
+      if (item?.action) item.action();
+      closeFileMenu();
+    });
+  });
+
+  // Submenu items
+  if (!isDir) {
+    const saveAsItem = items.find(i => i.submenu);
+    if (saveAsItem) {
+      saveAsItem.submenu.forEach((sub, i) => {
+        const el = menu.querySelector(`[data-submenu="${fileId}-${i}"]`);
+        if (el) el.addEventListener('click', () => { sub.action(); closeFileMenu(); });
+      });
+    }
+  }
+}
+
+function closeFileMenu() {
+  if (activeFileMenu) {
+    activeFileMenu.remove();
+    activeFileMenu = null;
+  }
+}
+
+// Close menu on click anywhere
+document.addEventListener('click', () => closeFileMenu());
+
+// ============================================================
+// Favorites
+// ============================================================
+async function addToFavorites(fileId) {
+  try {
+    await api('/api/files/favorite', { method: 'POST', body: { file_id: fileId } });
+    showNotification('Added to favorites', 'success');
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
+// ============================================================
+// File Details Modal
+// ============================================================
+async function showFileDetails(fileId) {
+  try {
+    const data = await api(`/api/files/${fileId}`);
+    const f = data.file;
+    const detailHtml = `
+      <div class="modal-overlay" id="details-modal" onclick="if(event.target===this)this.remove()">
+        <div class="modal-box" style="min-width:400px">
+          <h2><i class="bi bi-info-circle"></i> File Details</h2>
+          <table style="width:100%;border-collapse:collapse">
+            <tr><td style="padding:0.5rem;color:#888">Name</td><td style="padding:0.5rem">${f.name}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Type</td><td style="padding:0.5rem">${f.mime_type || (f.is_directory ? 'Folder' : 'Unknown')}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Size</td><td style="padding:0.5rem">${f.is_directory ? 'Folder' : formatSize(f.size)}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Path</td><td style="padding:0.5rem;word-break:break-all">${f.path}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Created</td><td style="padding:0.5rem">${new Date(f.created_at).toLocaleString()}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Modified</td><td style="padding:0.5rem">${new Date(f.updated_at).toLocaleString()}</td></tr>
+          </table>
+          <div style="margin-top:1rem;text-align:right">
+            <button onclick="document.getElementById('details-modal').remove()">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.insertAdjacentHTML('beforeend', detailHtml);
+  } catch (err) {
+    showNotification('Failed to load details: ' + err.message, 'error');
+  }
+}
+
+// ============================================================
+// Manage View (toggle between list/grid - placeholder for now)
+// ============================================================
+function manageView(fileId) {
+  showNotification('View options coming in a future update', 'info');
+}
+
+// ============================================================
+// Move or Copy
+// ============================================================
+async function moveOrCopy(fileId) {
+  // Get folder list for destination picker
+  try {
+    const data = await api('/api/files?folders_only=true');
+    const folders = data.files ? data.files.filter(f => f.is_directory) : [];
+    
+    const options = ['<option value="">Root (top level)</option>'];
+    folders.forEach(f => {
+      options.push(`<option value="${f.id}">${f.name}</option>`);
+    });
+
+    const html = `
+      <div class="modal-overlay" id="move-modal" onclick="if(event.target===this)this.remove()">
+        <div class="modal-box">
+          <h2><i class="bi bi-folder-symlink"></i> Move File</h2>
+          <label for="move-destination">Move to folder:</label>
+          <select id="move-destination" style="width:100%;padding:0.5rem;margin:0.5rem 0;background:#0f0f0f;color:#e0e0e0;border:1px solid #333;border-radius:6px">
+            ${options.join('')}
+          </select>
+          <div style="display:flex;gap:0.5rem;margin-top:1rem">
+            <button onclick="executeMoveFile('${fileId}')">Move</button>
+            <button onclick="document.getElementById('move-modal').remove()" style="background:#333">Cancel</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.insertAdjacentHTML('beforeend', html);
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
+async function executeMoveFile(fileId) {
+  const dest = document.getElementById('move-destination').value || null;
+  try {
+    await api(`/api/files/${fileId}`, {
+      method: 'PATCH',
+      body: { parent_id: dest },
+    });
+    document.getElementById('move-modal').remove();
+    loadFiles();
+    showNotification('File moved', 'success');
+  } catch (err) {
+    showNotification('Move failed: ' + err.message, 'error');
+  }
+}
+
+// ============================================================
+// Save As (download in different format)
+// ============================================================
+function saveAs(fileId, format) {
+  // Use the view endpoint with a format conversion query
+  // For now, just download the original — format conversion requires Collabora API
+  showNotification(`Save as ${format.toUpperCase()} — downloading original for now. Full conversion coming soon.`, 'info');
+  downloadFile(fileId);
+}
+
+// ============================================================
+// Share Modal
+// ============================================================
+let shareFileId = null;
+
+function showShareModal(fileId, fileName) {
+  shareFileId = fileId;
+  document.getElementById('share-filename').textContent = fileName;
+  document.getElementById('share-username').value = '';
+  document.getElementById('share-expiry').value = '';
+  document.getElementById('share-result').style.display = 'none';
+  document.getElementById('share-modal').style.display = '';
+}
+
+function closeShareModal() {
+  document.getElementById('share-modal').style.display = 'none';
+  shareFileId = null;
+}
+
+async function shareWithUser() {
+  const username = document.getElementById('share-username').value.trim();
+  if (!username) { alert('Enter a username'); return; }
+
+  try {
+    await api('/api/shares/create', {
+      method: 'POST',
+      body: {
+        file_id: shareFileId,
+        shared_with_username: username,
+        permission: document.getElementById('share-permission').value,
+        expires_in_days: document.getElementById('share-expiry').value ? Number(document.getElementById('share-expiry').value) : null,
+      },
+    });
+    showNotification(`Shared with ${username}`, 'success');
+    closeShareModal();
+  } catch (err) {
+    alert('Share failed: ' + err.message);
+  }
+}
+
+async function generateShareLink() {
+  try {
+    const data = await api('/api/shares/create', {
+      method: 'POST',
+      body: {
+        file_id: shareFileId,
+        permission: document.getElementById('share-permission').value,
+        expires_in_days: document.getElementById('share-expiry').value ? Number(document.getElementById('share-expiry').value) : null,
+      },
+    });
+
+    const link = `${window.location.origin}/api/shares/public/${data.share.share_token}/download`;
+    document.getElementById('share-link-output').value = link;
+    document.getElementById('share-result').style.display = '';
+  } catch (err) {
+    alert('Failed to generate link: ' + err.message);
+  }
+}
+
+// ============================================================
+// Storage Display (Dashboard)
+// ============================================================
+async function loadStorageInfo() {
+  try {
+    const data = await api('/api/profile/storage');
+    const usedGB = (data.used_bytes / 1073741824).toFixed(2);
+
+    // Dashboard widget
+    const el = document.getElementById('storage-display');
+    if (el) {
+      if (data.unlimited) {
+        el.innerHTML = `
+          <div style="font-size:0.9rem"><strong>${usedGB} GB</strong> used</div>
+          <div style="color:#888;font-size:0.8rem">Unlimited storage (admin)</div>
+        `;
+      } else {
+        const quotaGB = (data.quota_bytes / 1073741824).toFixed(1);
+        const pct = data.percent_used;
+        const barColor = pct > 90 ? '#ff4444' : pct > 70 ? '#ffaa00' : '#4a9eff';
+        el.innerHTML = `
+          <div style="font-size:0.9rem"><strong>${usedGB} GB</strong> of ${quotaGB} GB used</div>
+          <div style="height:6px;background:#333;border-radius:3px;margin-top:0.5rem;overflow:hidden">
+            <div style="height:100%;width:${pct}%;background:${barColor};border-radius:3px"></div>
+          </div>
+          <div style="color:#888;font-size:0.8rem;margin-top:0.3rem">${pct}% used</div>
+        `;
+      }
+    }
+
+    // Files page bar
+    const filesBar = document.getElementById('files-storage-bar');
+    if (filesBar) {
+      if (data.unlimited) {
+        filesBar.innerHTML = `<span style="color:#888;font-size:0.8rem"><i class="bi bi-hdd"></i> ${usedGB} GB used (unlimited)</span>`;
+      } else {
+        const quotaGB = (data.quota_bytes / 1073741824).toFixed(1);
+        const pct = data.percent_used;
+        const barColor = pct > 90 ? '#ff4444' : pct > 70 ? '#ffaa00' : '#4a9eff';
+        filesBar.innerHTML = `
+          <span style="color:#888;font-size:0.8rem"><i class="bi bi-hdd"></i> ${usedGB} / ${quotaGB} GB</span>
+          <div style="width:100px;height:4px;background:#333;border-radius:2px;display:inline-block;margin-left:0.5rem;vertical-align:middle">
+            <div style="height:100%;width:${pct}%;background:${barColor};border-radius:2px"></div>
+          </div>
+        `;
+      }
+    }
+  } catch (err) {}
+}
+
+async function renameFile(fileId, currentName) {
+  const newName = prompt('New name:', currentName);
+  if (!newName || newName === currentName) return;
+  try {
+    await api(`/api/files/${fileId}`, {
+      method: 'PATCH',
+      body: { name: newName },
+    });
+    loadFiles();
+  } catch (err) {
+    alert('Rename failed: ' + err.message);
+  }
+}
+
+// ============================================================
+// Public Files
+// ============================================================
+let publicParentId = null;
+let publicBreadcrumb = [{ id: null, name: 'Public' }];
+
+async function loadPublicFiles() {
+  try {
+    const params = publicParentId ? `?parent_id=${publicParentId}` : '';
+    const data = await api(`/api/public${params}`);
+    renderPublicFiles(data.files);
+    renderPublicBreadcrumb();
+  } catch (err) {
+    document.getElementById('public-table-body').innerHTML = `<tr><td colspan="5" style="text-align:center;padding:2rem;color:#666">Failed to load: ${err.message}</td></tr>`;
+  }
+}
+
+function renderPublicBreadcrumb() {
+  const el = document.getElementById('public-breadcrumb');
+  el.innerHTML = publicBreadcrumb.map((item, i) => {
+    if (i === publicBreadcrumb.length - 1) return `<span>${item.name}</span>`;
+    return `<a href="#" onclick="navigatePublicBreadcrumb(${i})">${item.name}</a> /`;
+  }).join(' ');
+}
+
+function navigatePublicBreadcrumb(index) {
+  publicBreadcrumb = publicBreadcrumb.slice(0, index + 1);
+  publicParentId = publicBreadcrumb[publicBreadcrumb.length - 1].id;
+  loadPublicFiles();
+}
+
+function renderPublicFiles(files) {
+  const tbody = document.getElementById('public-table-body');
+  if (files.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:3rem;color:#666"><i class="bi bi-folder2-open" style="font-size:2rem;display:block;margin-bottom:0.5rem"></i>Public folder is empty. Upload something for everyone to see.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = files.map(f => `
+    <tr>
+      <td class="col-name">
+        <div class="file-name-cell" ondblclick="${f.is_directory ? `openPublicFolder('${f.id}', '${f.name}')` : `downloadPublicFile('${f.id}')`}">
+          <span class="file-icon">${f.is_directory ? '<i class="bi bi-folder-fill" style="color:#f0c040"></i>' : getFileIconHtml(f)}</span>
+          <span class="file-label">${f.name}</span>
+        </div>
+      </td>
+      <td class="col-type">${f.is_directory ? 'Folder' : getFileTypeLabel(f)}</td>
+      <td class="col-size">${f.is_directory ? (f.folder_size ? formatSize(f.folder_size) : '—') : formatSize(f.size)}</td>
+      <td class="col-modified">${f.uploaded_by}</td>
+      <td class="col-actions">
+        <div class="file-actions-cell">
+          ${!f.is_directory ? `<button onclick="downloadPublicFile('${f.id}')" title="Download"><i class="bi bi-download"></i></button>` : ''}
+          <button onclick="deletePublicItem('${f.id}')" title="Delete"><i class="bi bi-trash3"></i></button>
+        </div>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function openPublicFolder(id, name) {
+  publicBreadcrumb.push({ id, name });
+  publicParentId = id;
+  loadPublicFiles();
+}
+
+function downloadPublicFile(id) {
+  window.open(`${API}/api/public/${id}/download`, '_blank');
+}
+
+async function deletePublicItem(id) {
+  if (!confirm('Delete this from Public?')) return;
+  try {
+    await api(`/api/public/${id}`, { method: 'DELETE' });
+    loadPublicFiles();
+  } catch (err) { alert('Delete failed: ' + err.message); }
+}
+
+async function createPublicFolder() {
+  const name = prompt('Folder name:');
+  if (!name) return;
+  try {
+    await api('/api/public/mkdir', { method: 'POST', body: { name, parent_id: publicParentId } });
+    loadPublicFiles();
+  } catch (err) { alert('Failed: ' + err.message); }
+}
+
+async function uploadPublicFile(e) {
+  const files = e.target.files;
+  if (!files.length) return;
+  for (const file of files) {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (publicParentId) formData.append('parent_id', publicParentId);
+    try { await api('/api/public/upload', { method: 'POST', body: formData }); }
+    catch (err) { console.error(`Failed to upload ${file.name}:`, err); }
+  }
+  e.target.value = '';
+  loadPublicFiles();
+}
+
+// ============================================================
+// Shared With Me
+// ============================================================
+async function loadSharedFiles() {
+  try {
+    const data = await api('/api/shares/shared-with-me');
+    renderSharedFiles(data.shares);
+  } catch (err) {
+    document.getElementById('shared-table-body').innerHTML = `<tr><td colspan="5" style="text-align:center;padding:2rem;color:#666">Failed to load: ${err.message}</td></tr>`;
+  }
+}
+
+function renderSharedFiles(shares) {
+  const tbody = document.getElementById('shared-table-body');
+  if (shares.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:3rem;color:#666">No files have been shared with you yet.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = shares.map(s => `
+    <tr>
+      <td class="col-name">
+        <div class="file-name-cell">
+          <span class="file-icon">${getFileIconHtml(s)}</span>
+          <span class="file-label">${s.file_name}</span>
+        </div>
+      </td>
+      <td class="col-type">${s.permission}</td>
+      <td class="col-size">${formatSize(s.size)}</td>
+      <td class="col-modified">${s.owner}</td>
+      <td class="col-actions">
+        <div class="file-actions-cell">
+          <button onclick="downloadSharedFile('${s.file_id}')" title="Download"><i class="bi bi-download"></i></button>
+        </div>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function downloadSharedFile(fileId) {
+  window.open(`${API}/api/files/${fileId}/view?token=${token}&download=1`, '_blank');
+}
+
+// ============================================================
 // Init
 // ============================================================
 
@@ -565,4 +1668,137 @@ if (token) {
   showApp();
 } else {
   document.getElementById('auth-screen').style.display = '';
+}
+
+// ============================================================
+// User Dropdown
+// ============================================================
+function toggleUserDropdown() {
+  const menu = document.getElementById('user-dropdown-menu');
+  menu.style.display = menu.style.display === 'none' ? '' : 'none';
+}
+
+// Close dropdown when clicking elsewhere
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.user-dropdown')) {
+    document.getElementById('user-dropdown-menu').style.display = 'none';
+  }
+});
+
+// ============================================================
+// User Settings
+// ============================================================
+function showUserSettings() {
+  document.getElementById('user-dropdown-menu').style.display = 'none';
+  loadUserProfile();
+  document.getElementById('settings-modal').style.display = '';
+}
+
+function closeSettings() {
+  document.getElementById('settings-modal').style.display = 'none';
+}
+
+async function loadUserProfile() {
+  try {
+    const data = await api('/api/profile');
+    document.getElementById('settings-zip').value = data.profile?.zip_code || '';
+  } catch (err) {}
+}
+
+async function saveUserSettings(e) {
+  e.preventDefault();
+  try {
+    await api('/api/profile', {
+      method: 'PUT',
+      body: { zip_code: document.getElementById('settings-zip').value },
+    });
+    closeSettings();
+    loadWeather();
+  } catch (err) {
+    alert('Failed to save: ' + err.message);
+  }
+}
+
+// ============================================================
+// Weather
+// ============================================================
+async function loadWeather() {
+  try {
+    const profile = await api('/api/profile');
+    const zip = profile.profile?.zip_code;
+    if (!zip) return;
+    
+    const data = await api(`/api/weather?zip=${zip}`);
+    if (data.error) return;
+    
+    const weatherCodes = {
+      0: '☀️ Clear', 1: '🌤️ Mostly Clear', 2: '⛅ Partly Cloudy', 3: '☁️ Overcast',
+      45: '🌫️ Foggy', 48: '🌫️ Rime Fog',
+      51: '🌦️ Light Drizzle', 53: '🌦️ Drizzle', 55: '🌧️ Heavy Drizzle',
+      61: '🌧️ Light Rain', 63: '🌧️ Rain', 65: '🌧️ Heavy Rain',
+      71: '🌨️ Light Snow', 73: '🌨️ Snow', 75: '❄️ Heavy Snow',
+      80: '🌦️ Light Showers', 81: '🌧️ Showers', 82: '⛈️ Heavy Showers',
+      95: '⛈️ Thunderstorm', 96: '⛈️ Hail Storm', 99: '⛈️ Severe Storm',
+    };
+    
+    const temp = Math.round(data.current.temperature_2m);
+    const code = data.current.weather_code;
+    const wind = Math.round(data.current.wind_speed_10m);
+    const desc = weatherCodes[code] || 'Unknown';
+    
+    document.getElementById('weather-display').innerHTML = `
+      <div style="font-size:1.5rem">${desc}</div>
+      <div style="font-size:2rem;font-weight:bold;margin:0.5rem 0">${temp}°F</div>
+      <div style="color:#888">Wind: ${wind} mph</div>
+    `;
+  } catch (err) {
+    console.error('Weather error:', err);
+  }
+}
+
+// ============================================================
+// Chat
+// ============================================================
+let chatInterval = null;
+
+async function loadChat() {
+  if (!token) return;
+  try {
+    const [msgs, online] = await Promise.all([
+      api('/api/chat/messages'),
+      api('/api/chat/online'),
+    ]);
+    
+    const el = document.getElementById('chat-messages');
+    el.innerHTML = msgs.messages.map(m => `
+      <div style="margin-bottom:0.5rem">
+        <strong style="color:#4a9eff">${m.username}</strong>
+        <span style="color:#666;font-size:0.75rem;margin-left:0.5rem">${timeAgo(m.created_at)}</span>
+        <div style="font-size:0.9rem">${escapeHtml(m.content)}</div>
+      </div>
+    `).join('');
+    el.scrollTop = el.scrollHeight;
+    
+    document.getElementById('chat-online').textContent = 
+      `Online: ${online.users.map(u => u.username).join(', ') || 'nobody'}`;
+  } catch (err) {}
+}
+
+async function sendChatMessage() {
+  const input = document.getElementById('chat-input');
+  const content = input.value.trim();
+  if (!content) return;
+  
+  try {
+    await api('/api/chat/messages', { method: 'POST', body: { content } });
+    input.value = '';
+    loadChat();
+  } catch (err) {
+    alert('Failed to send: ' + err.message);
+  }
+}
+
+function startChatPolling() {
+  if (chatInterval) clearInterval(chatInterval);
+  chatInterval = setInterval(loadChat, 5000);
 }

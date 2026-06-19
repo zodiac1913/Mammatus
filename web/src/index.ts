@@ -5,6 +5,13 @@ import { authRoutes } from "./routes/auth";
 import { filesRoutes } from "./routes/files";
 import { wopiRoutes } from "./routes/wopi";
 import { adminRoutes } from "./routes/admin";
+import { profileRoutes } from "./routes/profile";
+import { chatRoutes } from "./routes/chat";
+import { weatherRoutes } from "./routes/weather";
+import { sharesRoutes } from "./routes/shares";
+import { publicFilesRoutes } from "./routes/public-files";
+import { chunkedUploadRoutes } from "./routes/chunked-upload";
+import { syncRoutes } from "./routes/sync";
 import { db } from "./db/client";
 import { runMigrations } from "./db/migrate";
 import { storageInit } from "./storage/ffi";
@@ -17,77 +24,85 @@ app.use("*", cors());
 
 // Routes
 app.route("/api/auth", authRoutes);
-app.route("/api/files", filesRoutes);
 app.route("/api/admin", adminRoutes);
 app.route("/wopi", wopiRoutes);
+
+// Public file view with token in query param (for iframes, media embeds)
+app.get("/api/files/:id/view", async (c) => {
+  const fileId = c.req.param("id");
+  const tokenParam = c.req.query("token");
+
+  if (!tokenParam) return c.json({ error: "Unauthorized" }, 401);
+
+  const { verifyToken } = await import("./utils/auth");
+  const payload = await verifyToken(tokenParam);
+  if (!payload) return c.json({ error: "Invalid token" }, 401);
+
+  const files = await db`
+    SELECT name, path, mime_type FROM files
+    WHERE id = ${fileId} AND user_id = ${payload.sub} AND is_directory = false
+  `;
+
+  if (files.length === 0) return c.json({ error: "File not found" }, 404);
+
+  const fileInfo = files[0];
+  const { storageReadFile } = await import("./storage/ffi");
+  const content = storageReadFile(payload.sub, fileInfo.path);
+
+  if (!content) return c.json({ error: "File not found on disk" }, 404);
+
+  return new Response(content, {
+    headers: {
+      "Content-Type": fileInfo.mime_type,
+      "Content-Disposition": `${c.req.query("download") ? "attachment" : "inline"}; filename="${fileInfo.name}"`,
+    },
+  });
+});
+
+app.route("/api/files", filesRoutes);
+
+app.route("/api/profile", profileRoutes);
+app.route("/api/chat", chatRoutes);
+app.route("/api/weather", weatherRoutes);
+app.route("/api/shares", sharesRoutes);
+app.route("/api/public", publicFilesRoutes);
+app.route("/api/upload", chunkedUploadRoutes);
+app.route("/api/sync", syncRoutes);
 
 // Health check
 app.get("/health", (c) => c.json({ status: "ok" }));
 
-// Proxy OnlyOffice web resources (editor JS, CSS, fonts, etc.)
-// OnlyOffice serves from versioned paths and /web-apps/
-app.all("/web-apps/*", async (c) => {
-  return proxyToOnlyOffice(c);
-});
-app.all("/cache/*", async (c) => {
-  return proxyToOnlyOffice(c);
-});
-// Versioned paths like /9.4.0-xxxxx/web-apps/...
-app.all("/:version{[0-9]+\\.[0-9]+\\.[0-9]+.*}/web-apps/*", async (c) => {
-  return proxyToOnlyOffice(c);
-});
-app.all("/:version{[0-9]+\\.[0-9]+\\.[0-9]+.*}/sdkjs/*", async (c) => {
-  return proxyToOnlyOffice(c);
-});
+// Proxy Collabora paths (for local dev without nginx)
+app.all("/browser/*", (c) => proxyToCollabora(c));
+app.all("/hosting/*", (c) => proxyToCollabora(c));
+app.all("/cool/*", (c) => proxyToCollabora(c));
 
-async function proxyToOnlyOffice(c: any) {
+async function proxyToCollabora(c: any) {
   const path = c.req.path;
-  // OnlyOffice's nginx runs on port 80 inside the container
-  const url = `http://localhost:80${path}`;
+  const query = c.req.url.includes("?") ? c.req.url.split("?")[1] : "";
+  const url = `http://localhost:9980${path}${query ? "?" + query : ""}`;
   try {
     const response = await fetch(url, {
       method: c.req.method,
-      headers: {
-        "Host": "localhost",
-      },
+      headers: { "Host": c.req.header("host") || "localhost" },
+      body: c.req.method !== "GET" && c.req.method !== "HEAD" ? c.req.raw.body : undefined,
     });
-    return new Response(response.body, {
-      status: response.status,
-      headers: response.headers,
-    });
+    const headers = new Headers(response.headers);
+    headers.delete("content-encoding");
+    headers.delete("transfer-encoding");
+    return new Response(response.body, { status: response.status, headers });
   } catch (err) {
-    return c.json({ error: "OnlyOffice service unavailable" }, 502);
+    return c.json({ error: "Collabora unavailable" }, 502);
   }
 }
 
-// Proxy OnlyOffice API endpoint
-app.all("/onlyoffice/*", async (c) => {
-  const path = c.req.path.replace("/onlyoffice", "");
-  const url = `http://localhost:80${path}`;
-  try {
-    const response = await fetch(url, {
-      method: c.req.method,
-      headers: {
-        "Host": "localhost",
-      },
-    });
-    return new Response(response.body, {
-      status: response.status,
-      headers: response.headers,
-    });
-  } catch (err) {
-    return c.json({ error: "OnlyOffice service unavailable" }, 502);
-  }
-});
-
-// Static frontend
+// Static frontend (catch-all)
 app.get("/*", async (c) => {
-  const path = c.req.path === "/" ? "/index.html" : c.req.path;
-  const file = Bun.file(`${import.meta.dir}/../public${path}`);
+  const reqPath = c.req.path === "/" ? "/index.html" : c.req.path;
+  const file = Bun.file(`${import.meta.dir}/../public${reqPath}`);
   if (await file.exists()) {
     return new Response(file);
   }
-  // SPA fallback
   return new Response(Bun.file(`${import.meta.dir}/../public/index.html`));
 });
 
@@ -95,10 +110,8 @@ app.get("/*", async (c) => {
 async function start() {
   console.log("🌩️  Mammatus Cloud starting...");
 
-  // Run database migrations
   await runMigrations();
 
-  // Initialize Zig storage engine
   const dataDir = process.env.DATA_DIR || "./data";
   const initResult = storageInit(dataDir);
   if (initResult !== 0) {
@@ -106,9 +119,6 @@ async function start() {
     process.exit(1);
   }
   console.log(`📁 Storage initialized at ${dataDir}`);
-
-  const onlyofficeUrl = process.env.ONLYOFFICE_URL || "http://localhost:8000";
-  console.log(`📝 OnlyOffice at ${onlyofficeUrl}`);
   console.log("✅ Mammatus Cloud ready on port 3000");
 }
 

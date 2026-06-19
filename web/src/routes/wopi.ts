@@ -7,36 +7,124 @@ import crypto from "crypto";
 export const wopiRoutes = new Hono();
 
 // ============================================================
-// OnlyOffice Document Server Integration
-// 
-// How it works:
-// 1. Frontend requests an editing session via POST /wopi/session/:fileId
-// 2. We return a config object that the OnlyOffice JS editor uses
-// 3. OnlyOffice editor loads in an iframe on the frontend
-// 4. When user saves, OnlyOffice calls our callback URL with the file
-// 5. We download the file from OnlyOffice and save it to storage
+// Collabora WOPI Integration
+//
+// Flow:
+// 1. Frontend requests editor URL via POST /wopi/session/:fileId
+// 2. We return the Collabora iframe URL + access token
+// 3. Collabora loads in an iframe, calls our WOPI endpoints:
+//    - GET /wopi/files/:fileId (CheckFileInfo)
+//    - GET /wopi/files/:fileId/contents (GetFile)
+//    - POST /wopi/files/:fileId/contents (PutFile)
 // ============================================================
 
-const ONLYOFFICE_URL = process.env.ONLYOFFICE_URL || "http://localhost:8000";
+const COLLABORA_URL = process.env.COLLABORA_URL || "https://localhost:9980";
 
-// Get document type from mime type
-function getDocumentType(mimeType: string): string {
-  if (mimeType.includes("spreadsheet") || mimeType.includes("excel") || mimeType.includes("xlsx") || mimeType.includes("ods") || mimeType.includes("csv")) {
-    return "cell";
-  }
-  if (mimeType.includes("presentation") || mimeType.includes("powerpoint") || mimeType.includes("pptx") || mimeType.includes("odp")) {
-    return "slide";
-  }
-  return "word";
+// Token validation for WOPI requests (Collabora sends access_token as query param)
+async function validateWopiToken(token: string, fileId: string) {
+  const rows = await db`
+    SELECT wt.user_id, wt.file_id, u.username, u.email
+    FROM wopi_tokens wt
+    JOIN users u ON u.id = wt.user_id
+    WHERE wt.token = ${token}
+      AND wt.file_id = ${fileId}
+      AND wt.expires_at > now()
+  `;
+  return rows.length > 0 ? rows[0] : null;
 }
 
-// Get file extension
-function getFileExtension(filename: string): string {
-  const parts = filename.split(".");
-  return parts.length > 1 ? parts[parts.length - 1].toLowerCase() : "docx";
-}
+// CheckFileInfo — Collabora calls this to get file metadata
+wopiRoutes.get("/files/:fileId", async (c) => {
+  const fileId = c.req.param("fileId");
+  const token = c.req.query("access_token");
 
-// Create editing session - returns OnlyOffice editor config
+  if (!token) return c.json({ error: "Missing access token" }, 401);
+
+  const tokenInfo = await validateWopiToken(token, fileId);
+  if (!tokenInfo) return c.json({ error: "Invalid token" }, 401);
+
+  const files = await db`
+    SELECT id, name, path, mime_type, size, updated_at
+    FROM files WHERE id = ${fileId}
+  `;
+
+  if (files.length === 0) return c.json({ error: "File not found" }, 404);
+
+  const file = files[0];
+
+  return c.json({
+    BaseFileName: file.name,
+    Size: Number(file.size),
+    OwnerId: tokenInfo.user_id,
+    UserId: tokenInfo.user_id,
+    UserFriendlyName: tokenInfo.username,
+    UserCanWrite: true,
+    PostMessageOrigin: "*",
+    LastModifiedTime: new Date(file.updated_at).toISOString(),
+    EnableOwnerTermination: true,
+  });
+});
+
+// GetFile — Collabora calls this to download file contents
+wopiRoutes.get("/files/:fileId/contents", async (c) => {
+  const fileId = c.req.param("fileId");
+  const token = c.req.query("access_token");
+
+  if (!token) return c.json({ error: "Missing access token" }, 401);
+
+  const tokenInfo = await validateWopiToken(token, fileId);
+  if (!tokenInfo) return c.json({ error: "Invalid token" }, 401);
+
+  const files = await db`
+    SELECT path, mime_type, user_id FROM files WHERE id = ${fileId}
+  `;
+
+  if (files.length === 0) return c.json({ error: "File not found" }, 404);
+
+  const file = files[0];
+  const content = storageReadFile(file.user_id, file.path);
+
+  if (!content) return c.json({ error: "File not found on disk" }, 404);
+
+  return new Response(content, {
+    headers: { "Content-Type": file.mime_type },
+  });
+});
+
+// PutFile — Collabora calls this to save file contents
+wopiRoutes.post("/files/:fileId/contents", async (c) => {
+  const fileId = c.req.param("fileId");
+  const token = c.req.query("access_token");
+
+  if (!token) return c.json({ error: "Missing access token" }, 401);
+
+  const tokenInfo = await validateWopiToken(token, fileId);
+  if (!tokenInfo) return c.json({ error: "Invalid token" }, 401);
+
+  const files = await db`
+    SELECT path, user_id FROM files WHERE id = ${fileId}
+  `;
+
+  if (files.length === 0) return c.json({ error: "File not found" }, 404);
+
+  const file = files[0];
+  const body = Buffer.from(await c.req.arrayBuffer());
+
+  const result = storageWriteFile(file.user_id, file.path, body);
+  if (result !== 0) return c.json({ error: "Failed to save file" }, 500);
+
+  // Update metadata
+  await db`
+    UPDATE files SET size = ${body.length}, updated_at = now() WHERE id = ${fileId}
+  `;
+
+  console.log(`✅ File saved: ${file.path} (${body.length} bytes)`);
+  return c.json({}, 200);
+});
+
+// ============================================================
+// Create editing session (called by our frontend)
+// ============================================================
 wopiRoutes.post("/session/:fileId", authMiddleware, async (c) => {
   const user = c.get("user");
   const fileId = c.req.param("fileId");
@@ -46,157 +134,35 @@ wopiRoutes.post("/session/:fileId", authMiddleware, async (c) => {
     FROM files WHERE id = ${fileId} AND user_id = ${user.sub}
   `;
 
-  if (files.length === 0) {
-    return c.json({ error: "File not found" }, 404);
-  }
+  if (files.length === 0) return c.json({ error: "File not found" }, 404);
 
   const file = files[0];
-  const fileExt = getFileExtension(file.name);
-  const documentType = getDocumentType(file.mime_type);
 
-  // Generate a unique key for this editing session (changes when file changes)
-  const docKey = crypto
-    .createHash("md5")
-    .update(`${fileId}-${file.updated_at}`)
-    .digest("hex");
+  // Generate WOPI access token
+  const wopiToken = crypto.randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
 
-  // The callback URL that OnlyOffice will call when saving
-  const callbackUrl = `http://localhost:3000/wopi/callback/${fileId}`;
-
-  // The URL where OnlyOffice will download the file
-  const fileUrl = `http://localhost:3000/wopi/download/${fileId}?key=${docKey}`;
-
-  // OnlyOffice editor config
-  const config = {
-    document: {
-      fileType: fileExt,
-      key: docKey,
-      title: file.name,
-      url: fileUrl,
-      permissions: {
-        download: true,
-        edit: true,
-        print: true,
-        review: true,
-      },
-    },
-    documentType: documentType,
-    editorConfig: {
-      callbackUrl: callbackUrl,
-      lang: "en",
-      mode: "edit",
-      user: {
-        id: user.sub,
-        name: user.username,
-      },
-      customization: {
-        autosave: true,
-        forcesave: true,
-        chat: false,
-        comments: true,
-        compactHeader: false,
-        compactToolbar: false,
-        feedback: false,
-        help: false,
-      },
-    },
-  };
-
-  return c.json({
-    config,
-    onlyofficeUrl: ONLYOFFICE_URL,
-  });
-});
-
-// File download endpoint for OnlyOffice to fetch file content
-wopiRoutes.get("/download/:fileId", async (c) => {
-  const fileId = c.req.param("fileId");
-
-  const files = await db`
-    SELECT path, mime_type, user_id FROM files WHERE id = ${fileId}
+  await db`
+    INSERT INTO wopi_tokens (token, file_id, user_id, expires_at)
+    VALUES (${wopiToken}, ${fileId}, ${user.sub}, ${expiresAt})
   `;
 
-  if (files.length === 0) {
-    return c.json({ error: "File not found" }, 404);
-  }
+  // Determine the Collabora editor URL based on file type
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  let editorAction = "edit"; // default
 
-  const file = files[0];
-  const content = storageReadFile(file.user_id, file.path);
+  // Build the WOPI src URL (what Collabora will call back to)
+  // Use the request's host so it works both locally and on the internet
+  const host = c.req.header("x-forwarded-host") || c.req.header("host") || "localhost:3000";
+  const proto = c.req.header("x-forwarded-proto") || "http";
+  const wopiSrc = `${proto}://${host}/wopi/files/${fileId}`;
 
-  if (!content) {
-    return c.json({ error: "File not found on disk" }, 404);
-  }
+  // Editor URL points to Collabora via the same host (nginx routes /browser/ to Collabora)
+  const editorUrl = `${proto}://${host}/browser/dist/cool.html?WOPISrc=${encodeURIComponent(wopiSrc)}&lang=en`;
 
-  return new Response(content, {
-    headers: {
-      "Content-Type": file.mime_type,
-      "Content-Disposition": `attachment; filename="file.${getFileExtension(file.path)}"`,
-    },
+  return c.json({
+    editor_url: editorUrl,
+    token: wopiToken,
+    token_ttl: expiresAt.getTime(),
   });
-});
-
-// Callback from OnlyOffice when document is saved
-wopiRoutes.post("/callback/:fileId", async (c) => {
-  const fileId = c.req.param("fileId");
-  const body = await c.req.json();
-
-  // OnlyOffice status codes:
-  // 0 - no document with key found
-  // 1 - document is being edited
-  // 2 - document is ready for saving (user closed editor)
-  // 3 - document saving error
-  // 4 - document closed with no changes
-  // 6 - document is being edited but forcesave requested
-  // 7 - force saving error
-
-  if (body.status === 2 || body.status === 6) {
-    // Document needs to be saved
-    const downloadUrl = body.url;
-
-    if (!downloadUrl) {
-      return c.json({ error: 1 }); // Signal error to OnlyOffice
-    }
-
-    try {
-      // Download the saved document from OnlyOffice
-      const response = await fetch(downloadUrl);
-      if (!response.ok) {
-        console.error(`Failed to download saved doc: ${response.status}`);
-        return c.json({ error: 1 });
-      }
-
-      const content = Buffer.from(await response.arrayBuffer());
-
-      // Get file info
-      const files = await db`
-        SELECT path, user_id FROM files WHERE id = ${fileId}
-      `;
-
-      if (files.length === 0) {
-        return c.json({ error: 1 });
-      }
-
-      const file = files[0];
-
-      // Write to storage
-      const result = storageWriteFile(file.user_id, file.path, content);
-      if (result !== 0) {
-        console.error("Failed to write file to storage");
-        return c.json({ error: 1 });
-      }
-
-      // Update metadata
-      await db`
-        UPDATE files SET size = ${content.length}, updated_at = now() WHERE id = ${fileId}
-      `;
-
-      console.log(`File saved: ${file.path} (${content.length} bytes)`);
-    } catch (err) {
-      console.error("Callback save error:", err);
-      return c.json({ error: 1 });
-    }
-  }
-
-  // Return success (error: 0 means OK in OnlyOffice callback protocol)
-  return c.json({ error: 0 });
 });

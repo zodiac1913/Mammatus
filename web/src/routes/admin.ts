@@ -57,7 +57,27 @@ adminRoutes.patch("/users/:id", async (c) => {
     }
   }
 
-  if (Object.keys(setValues).length === 0) {
+  // Handle max_upload_bytes separately (stored in user_profiles)
+  if ("max_upload_mb" in updates) {
+    const maxBytes = Number(updates.max_upload_mb) * 1048576;
+    await db`
+      INSERT INTO user_profiles (user_id, max_upload_bytes, updated_at)
+      VALUES (${userId}, ${maxBytes}, now())
+      ON CONFLICT (user_id) DO UPDATE SET max_upload_bytes = ${maxBytes}, updated_at = now()
+    `;
+  }
+
+  // Handle storage quota
+  if ("storage_quota_gb" in updates) {
+    const quotaBytes = Number(updates.storage_quota_gb) * 1073741824;
+    await db`
+      INSERT INTO user_profiles (user_id, storage_quota_bytes, updated_at)
+      VALUES (${userId}, ${quotaBytes}, now())
+      ON CONFLICT (user_id) DO UPDATE SET storage_quota_bytes = ${quotaBytes}, updated_at = now()
+    `;
+  }
+
+  if (Object.keys(setValues).length === 0 && !("max_upload_mb" in updates) && !("storage_quota_gb" in updates)) {
     return c.json({ error: "No valid fields to update" }, 400);
   }
 

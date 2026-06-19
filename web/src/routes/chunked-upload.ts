@@ -1,0 +1,97 @@
+import { Hono } from "hono";
+import { db } from "../db/client";
+import { authMiddleware } from "../middleware/auth";
+import fs from "fs";
+import path from "path";
+import { storageWriteFile } from "../storage/ffi";
+
+export const chunkedUploadRoutes = new Hono();
+
+chunkedUploadRoutes.use("*", authMiddleware);
+
+const UPLOAD_TMP = "/tmp/mammatus-uploads";
+fs.mkdirSync(UPLOAD_TMP, { recursive: true });
+
+// Single endpoint — receives chunks via headers
+chunkedUploadRoutes.post("/", async (c) => {
+  const user = c.get("user");
+  const filename = c.req.header("x-file-name");
+  const chunkIndex = Number(c.req.header("x-chunk-index"));
+  const totalChunks = Number(c.req.header("x-total-chunks"));
+  const parentId = c.req.header("x-parent-id") || null;
+  const mimeType = c.req.header("x-mime-type") || "application/octet-stream";
+  const totalSize = Number(c.req.header("x-total-size") || 0);
+
+  if (!filename || isNaN(chunkIndex) || isNaN(totalChunks)) {
+    return c.json({ error: "Missing x-file-name, x-chunk-index, or x-total-chunks headers" }, 400);
+  }
+
+  // Check upload size limit on first chunk
+  if (chunkIndex === 0 && totalSize > 0) {
+    const profiles = await db`SELECT max_upload_bytes, storage_quota_bytes FROM user_profiles WHERE user_id = ${user.sub}`;
+    const maxBytes = profiles.length > 0 ? Number(profiles[0].max_upload_bytes) : 10737418240;
+    const quotaBytes = profiles.length > 0 ? Number(profiles[0].storage_quota_bytes) : 5368709120;
+
+    if (totalSize > maxBytes && !user.is_admin) {
+      const maxMB = Math.round(maxBytes / 1048576);
+      return c.json({ error: `File too large. Your limit is ${maxMB}MB per file` }, 413);
+    }
+
+    // Check quota (admins skip)
+    if (!user.is_admin) {
+      const usage = await db`SELECT COALESCE(SUM(size), 0) as used FROM files WHERE user_id = ${user.sub} AND is_directory = false`;
+      const usedBytes = Number(usage[0].used);
+      if (usedBytes + totalSize > quotaBytes) {
+        const freeGB = ((quotaBytes - usedBytes) / 1073741824).toFixed(1);
+        return c.json({ error: `Not enough space. You have ${freeGB}GB free` }, 413);
+      }
+    }
+  }
+
+  const chunk = Buffer.from(await c.req.arrayBuffer());
+  const tmpFile = path.join(UPLOAD_TMP, `${user.sub}_${filename}`);
+
+  // First chunk creates, rest append
+  if (chunkIndex === 0) {
+    fs.writeFileSync(tmpFile, chunk);
+  } else {
+    fs.appendFileSync(tmpFile, chunk);
+  }
+
+  // Last chunk — finalize
+  if (chunkIndex + 1 === totalChunks) {
+    const content = fs.readFileSync(tmpFile);
+
+    // Determine storage path
+    let filePath = filename;
+    if (parentId) {
+      const parent = await db`SELECT path FROM files WHERE id = ${parentId} AND user_id = ${user.sub}`;
+      if (parent.length > 0) {
+        filePath = `${parent[0].path}/${filename}`;
+      }
+    }
+
+    // Write to storage via Zig
+    const result = storageWriteFile(user.sub, filePath, content);
+    if (result !== 0) {
+      fs.unlinkSync(tmpFile);
+      return c.json({ error: "Failed to save file" }, 500);
+    }
+
+    // Upsert file metadata
+    const [record] = await db`
+      INSERT INTO files (user_id, name, path, mime_type, size, is_directory, parent_id)
+      VALUES (${user.sub}, ${filename}, ${filePath}, ${mimeType}, ${content.length}, false, ${parentId})
+      ON CONFLICT (user_id, path) DO UPDATE
+      SET size = ${content.length}, mime_type = ${mimeType}, updated_at = now()
+      RETURNING id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at
+    `;
+
+    // Cleanup
+    fs.unlinkSync(tmpFile);
+
+    return c.json({ file: record, complete: true }, 201);
+  }
+
+  return c.json({ chunk: chunkIndex, received: true });
+});

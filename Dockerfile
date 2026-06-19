@@ -18,13 +18,16 @@ COPY web/package.json web/bun.lockb* ./web/
 RUN cd web && bun install --production
 
 # ==============================================================
-# Final image: OnlyOffice + PostgreSQL + our app
+# Final image: Collabora + PostgreSQL + our app
 # ==============================================================
-FROM onlyoffice/documentserver:latest
+FROM collabora/code:latest
 
-# Install PostgreSQL and Bun
-RUN apt-get update && \
-    apt-get install -y postgresql postgresql-client sudo && \
+USER root
+
+# Install PostgreSQL, nginx, and Bun
+RUN mkdir -p /var/lib/apt/lists/partial && \
+    apt-get update && \
+    apt-get install -y postgresql postgresql-client sudo curl unzip nginx && \
     curl -fsSL https://bun.sh/install | bash && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -38,20 +41,18 @@ COPY --from=builder /build/storage/zig-out/lib/libmammatus_storage.so /app/lib/
 
 # Copy Bun app + node_modules
 COPY --from=builder /build/web/node_modules /app/node_modules
+# Cache bust: v2
 COPY web/ /app/web/
 
 # Copy lib to where FFI expects it
 RUN mkdir -p /app/web/lib && cp /app/lib/libmammatus_storage.so /app/web/lib/
 
-# Add our supervisor config for the Bun app
-COPY docker/mammatus-supervisor.conf /etc/supervisor/conf.d/mammatus.conf
-
-# OnlyOffice config: disable JWT tokens (internal only), set port 8000
-COPY docker/onlyoffice-override.json /mammatus-onlyoffice-override.json
-
 # Startup script
-COPY docker/start.sh /mammatus-start.sh
+COPY docker/start-collabora.sh /mammatus-start.sh
 RUN chmod +x /mammatus-start.sh
+
+# Nginx config for Collabora proxy
+COPY docker/nginx-collabora.conf /mammatus-nginx-collabora.conf
 
 # Data directory
 RUN mkdir -p /data

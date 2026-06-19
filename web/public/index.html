@@ -3,122 +3,331 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Mammatus Cloud - Self-hosted file storage and collaboration">
   <title>Mammatus Cloud</title>
   <link rel="icon" type="image/png" href="/assets/MammatusIcon.png">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="/style.css?v=4">
 </head>
 <body>
   <div id="app">
     <!-- Auth Screen -->
-    <div id="auth-screen" class="screen">
+    <div id="auth-screen" class="screen" role="main" aria-label="Authentication">
       <div class="auth-container">
         <h1>🌩️ Mammatus</h1>
         <p class="subtitle">Your cloud, your rules.</p>
 
-        <div id="login-form" class="form-section">
+        <div id="login-form" class="form-section" role="form" aria-label="Sign in form">
           <h2>Sign In</h2>
           <form onsubmit="handleLogin(event)">
-            <input type="email" id="login-email" placeholder="Email" required>
-            <input type="password" id="login-password" placeholder="Password" required>
+            <label for="login-email" class="sr-only">Email or username</label>
+            <input type="text" id="login-email" placeholder="Email or Username" required aria-label="Email or username" autocomplete="username">
+            <label for="login-password" class="sr-only">Password</label>
+            <input type="password" id="login-password" placeholder="Password" required aria-label="Password" autocomplete="current-password">
             <button type="submit">Sign In</button>
           </form>
           <p class="switch-link">
-            <a href="#" onclick="showRegister()">Create an account</a>
+            <a href="#" onclick="showRegister()" role="button">Create an account</a>
           </p>
         </div>
 
-        <div id="register-form" class="form-section" style="display:none">
+        <div id="register-form" class="form-section" style="display:none" role="form" aria-label="Create account form">
           <h2>Create Account</h2>
           <form onsubmit="handleRegister(event)">
-            <input type="text" id="reg-username" placeholder="Username" required>
-            <input type="email" id="reg-email" placeholder="Email" required>
-            <input type="password" id="reg-password" placeholder="Password (min 8 chars)" required minlength="8">
+            <label for="reg-username" class="sr-only">Username</label>
+            <input type="text" id="reg-username" placeholder="Username" required aria-label="Username" autocomplete="username">
+            <label for="reg-email" class="sr-only">Email address</label>
+            <input type="email" id="reg-email" placeholder="Email" required aria-label="Email address" autocomplete="email">
+            <label for="reg-password" class="sr-only">Password</label>
+            <input type="password" id="reg-password" placeholder="Password (min 8 chars)" required minlength="8" aria-label="Password" autocomplete="new-password">
             <button type="submit">Create Account</button>
           </form>
           <p class="switch-link">
-            <a href="#" onclick="showLogin()">Already have an account?</a>
+            <a href="#" onclick="showLogin()" role="button">Already have an account?</a>
           </p>
         </div>
 
-        <div id="auth-error" class="error" style="display:none"></div>
+        <div id="auth-error" class="error" style="display:none" role="alert" aria-live="polite"></div>
       </div>
     </div>
 
-    <!-- Main App Screen -->
-    <div id="main-screen" class="screen" style="display:none">
-      <header>
+    <!-- Main App Shell -->
+    <div id="app-shell" class="screen" style="display:none">
+      <header role="banner">
         <div class="header-left">
-          <h1>🌩️ Mammatus</h1>
-          <nav id="breadcrumb"></nav>
+          <h1 class="logo" onclick="navigateTo('dashboard')" role="button" tabindex="0" aria-label="Go to dashboard">🌩️ Mammatus</h1>
+          <nav class="main-nav" aria-label="Main navigation">
+            <a href="#" class="nav-link active" data-page="dashboard" onclick="navigateTo('dashboard')" aria-current="page">Dashboard</a>
+            <a href="#" class="nav-link" data-page="files" onclick="navigateTo('files')">Files</a>
+            <a href="#" class="nav-link" data-page="public" onclick="navigateTo('public')">Public</a>
+            <a href="#" class="nav-link" data-page="shared" onclick="navigateTo('shared')">Shared</a>
+            <a href="#" class="nav-link" data-page="admin" id="nav-admin" style="display:none" onclick="navigateTo('admin')">Admin</a>
+          </nav>
         </div>
         <div class="header-right">
-          <span id="user-info"></span>
-          <button onclick="showAdmin()" id="admin-btn" style="display:none">Admin</button>
-          <button onclick="logout()">Logout</button>
+          <div class="user-dropdown">
+            <button class="user-dropdown-toggle" onclick="toggleUserDropdown()" aria-haspopup="true" aria-expanded="false" aria-label="User menu">
+              <span id="user-avatar" aria-hidden="true">👤</span>
+              <span id="user-info"></span>
+              <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+            <div id="user-dropdown-menu" class="dropdown-menu" style="display:none" role="menu" aria-label="User actions">
+              <a href="#" onclick="showUserSettings()" role="menuitem">⚙️ Settings</a>
+              <a href="#" onclick="navigateTo('admin')" id="dropdown-admin" style="display:none" role="menuitem">🔧 Admin</a>
+              <a href="#" onclick="logout()" role="menuitem">🚪 Logout</a>
+            </div>
+          </div>
         </div>
       </header>
 
-      <div class="toolbar">
-        <button onclick="createFolder()">📁 New Folder</button>
-        <button onclick="document.getElementById('file-upload').click()">📄 Upload File</button>
-        <input type="file" id="file-upload" style="display:none" onchange="uploadFile(event)" multiple>
+      <!-- Dashboard Page -->
+      <div id="page-dashboard" class="page" role="main" aria-label="Dashboard">
+        <div class="dashboard">
+          <section class="widget" aria-label="Recent files">
+            <h2>📄 Recent Files</h2>
+            <div id="recent-files" role="list"></div>
+          </section>
+          <section class="widget" aria-label="Information">
+            <h2>ℹ️ Info</h2>
+            <div id="info-widget">
+              <div id="weather-display" aria-live="polite"><p class="widget-placeholder">Set your zip code in settings for weather</p></div>
+              <hr style="border-color:#2a2a2a;margin:1rem 0" aria-hidden="true">
+              <div id="storage-display"><p class="widget-placeholder">Storage info coming soon</p></div>
+            </div>
+          </section>
+          <section class="widget" aria-label="Chat">
+            <h2>💬 Chat</h2>
+            <div id="chat-widget">
+              <div id="chat-online" style="margin-bottom:0.5rem;font-size:0.8rem;color:#888" aria-live="polite"></div>
+              <div id="chat-messages" style="height:250px;overflow-y:auto;margin-bottom:0.5rem" role="log" aria-label="Chat messages" aria-live="polite"></div>
+              <div style="display:flex;gap:0.5rem">
+                <label for="chat-input" class="sr-only">Chat message</label>
+                <input type="text" id="chat-input" placeholder="Type a message..." style="flex:1" onkeydown="if(event.key==='Enter')sendChatMessage()" aria-label="Type a chat message">
+                <button onclick="sendChatMessage()" aria-label="Send message">Send</button>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
 
-      <div id="file-list" class="file-list"></div>
-    </div>
+      <!-- Files Page -->
+      <div id="page-files" class="page" style="display:none">
+        <!-- Files Toolbar -->
+        <div class="files-toolbar">
+          <div class="files-toolbar-left">
+            <nav id="breadcrumb"></nav>
+          </div>
+          <div class="files-toolbar-right">
+            <div class="files-search" role="search">
+              <i class="bi bi-search" aria-hidden="true"></i>
+              <input type="text" id="file-search-input" placeholder="Search files..." oninput="filterFiles()" aria-label="Search files">
+            </div>
+            <button class="toolbar-icon-btn" onclick="loadFiles()" title="Reload files" aria-label="Reload files"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
+            <label for="filter-type" class="sr-only">Filter by type</label>
+            <select id="filter-type" class="toolbar-select" onchange="filterFiles()" aria-label="Filter by file type">
+              <option value="">All types</option>
+              <option value="folder">Folders</option>
+              <option value="document">Documents</option>
+              <option value="spreadsheet">Spreadsheets</option>
+              <option value="presentation">Presentations</option>
+              <option value="image">Images</option>
+              <option value="audio">Audio</option>
+              <option value="video">Video</option>
+              <option value="pdf">PDF</option>
+              <option value="text">Text/Code</option>
+            </select>
+            <label for="filter-modified" class="sr-only">Filter by date modified</label>
+            <select id="filter-modified" class="toolbar-select" onchange="filterFiles()" aria-label="Filter by date modified">
+              <option value="">Modified</option>
+              <option value="today">Today</option>
+              <option value="week">This week</option>
+              <option value="month">This month</option>
+              <option value="year">This year</option>
+            </select>
+            <label for="filter-people" class="sr-only">Filter by person</label>
+            <select id="filter-people" class="toolbar-select" onchange="filterFiles()" aria-label="Filter by person">
+              <option value="">People</option>
+            </select>
+            <button class="toolbar-icon-btn" onclick="toggleTrash()" title="View trash" aria-label="View trash"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+          </div>
+        </div>
 
-    <!-- Editor Screen (full page for OnlyOffice) -->
-    <div id="editor-screen" class="screen" style="display:none">
-      <div class="editor-header">
-        <span id="editor-filename"></span>
-        <button onclick="closeEditor()">✕ Close</button>
+        <!-- File Actions Bar -->
+        <div class="files-actions-bar">
+          <div class="files-actions">
+            <button onclick="createFolder()"><i class="bi bi-folder-plus"></i> New Folder</button>
+            <button onclick="document.getElementById('file-upload').click()"><i class="bi bi-file-earmark-arrow-up"></i> Upload</button>
+            <button onclick="document.getElementById('folder-upload').click()"><i class="bi bi-folder-symlink"></i> Upload Folder</button>
+            <input type="file" id="file-upload" style="display:none" onchange="uploadFile(event)" multiple>
+            <input type="file" id="folder-upload" style="display:none" onchange="uploadFile(event)" webkitdirectory multiple>
+          </div>
+          <div id="files-storage-bar" class="files-storage-bar"></div>
+        </div>
+
+        <!-- File Table -->
+        <div class="file-table-container" role="region" aria-label="File list">
+          <table class="file-table" role="grid" aria-label="Files and folders">
+            <thead>
+              <tr>
+                <th class="col-check" scope="col"><input type="checkbox" id="select-all-files" onchange="toggleSelectAll()" aria-label="Select all files"></th>
+                <th class="col-actions" scope="col" aria-label="Actions"><i class="bi bi-arrow-down-square" aria-hidden="true"></i></th>
+                <th class="col-name" scope="col" onclick="sortFiles('name')">Name <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
+                <th class="col-type" scope="col">Type</th>
+                <th class="col-size" scope="col" onclick="sortFiles('size')">Size <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
+                <th class="col-modified" scope="col" onclick="sortFiles('modified')">Modified <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
+              </tr>
+            </thead>
+            <tbody id="file-table-body"></tbody>
+          </table>
+        </div>
+
+        <!-- Drop Overlay -->
+        <div id="drop-overlay" class="drop-overlay" style="display:none">
+          <div class="drop-overlay-content">
+            <span class="drop-icon"><i class="bi bi-cloud-arrow-up" style="font-size:3rem"></i></span>
+            <p>Drop files here to upload</p>
+          </div>
+        </div>
       </div>
-      <div id="onlyoffice-editor"></div>
-    </div>
 
-    <!-- Admin Screen -->
-    <div id="admin-screen" class="screen" style="display:none">
-      <header>
-        <div class="header-left">
-          <h1>🌩️ Admin Panel</h1>
+      <!-- Public Files Page -->
+      <div id="page-public" class="page" style="display:none" role="main" aria-label="Public files">
+        <div class="files-actions-bar">
+          <div class="files-actions">
+            <button onclick="createPublicFolder()"><i class="bi bi-folder-plus"></i> New Folder</button>
+            <button onclick="document.getElementById('public-upload').click()"><i class="bi bi-file-earmark-arrow-up"></i> Upload</button>
+            <input type="file" id="public-upload" style="display:none" onchange="uploadPublicFile(event)" multiple>
+          </div>
+          <nav id="public-breadcrumb" aria-label="Public folder navigation"></nav>
         </div>
-        <div class="header-right">
-          <button onclick="showFiles()">← Back to Files</button>
+        <div class="file-table-container" role="region" aria-label="Public file list">
+          <table class="file-table" role="grid">
+            <thead>
+              <tr>
+                <th class="col-name" scope="col">Name</th>
+                <th class="col-type" scope="col">Type</th>
+                <th class="col-size" scope="col">Size</th>
+                <th class="col-modified" scope="col">Uploaded by</th>
+                <th class="col-actions" scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="public-table-body"></tbody>
+          </table>
         </div>
-      </header>
+      </div>
 
-      <div class="admin-content">
-        <section class="admin-section">
-          <h2>Settings</h2>
-          <label class="setting-toggle">
-            <input type="checkbox" id="allow-reg-toggle" onchange="toggleRegistration()">
-            <span>Allow public registration</span>
-          </label>
-        </section>
+      <!-- Shared With Me Page -->
+      <div id="page-shared" class="page" style="display:none" role="main" aria-label="Shared files">
+        <h2 style="padding:1.5rem 2rem;font-size:1.2rem">Files shared with you</h2>
+        <div class="file-table-container" role="region" aria-label="Shared file list">
+          <table class="file-table" role="grid">
+            <thead>
+              <tr>
+                <th class="col-name" scope="col">Name</th>
+                <th class="col-type" scope="col">Type</th>
+                <th class="col-size" scope="col">Size</th>
+                <th class="col-modified" scope="col">Shared by</th>
+                <th class="col-actions" scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="shared-table-body"></tbody>
+          </table>
+        </div>
+      </div>
 
-        <section class="admin-section">
-          <h2>Users</h2>
-          <button onclick="showCreateUser()" style="margin-bottom:1rem">+ Create User</button>
-          <div id="users-list"></div>
-        </section>
-
-        <div id="create-user-form" style="display:none" class="admin-section">
-          <h2>Create User</h2>
-          <form onsubmit="createUser(event)">
-            <input type="text" id="new-user-username" placeholder="Username" required>
-            <input type="email" id="new-user-email" placeholder="Email" required>
-            <input type="password" id="new-user-password" placeholder="Password" required minlength="8">
-            <label style="display:flex;align-items:center;gap:0.5rem;margin:0.5rem 0">
-              <input type="checkbox" id="new-user-admin"> Admin
+      <!-- Admin Page -->
+      <div id="page-admin" class="page" style="display:none">
+        <div class="admin-content">
+          <section class="admin-section">
+            <h2>Settings</h2>
+            <label class="setting-toggle">
+              <input type="checkbox" id="allow-reg-toggle" onchange="toggleRegistration()">
+              <span>Allow public registration</span>
             </label>
-            <button type="submit">Create</button>
-            <button type="button" onclick="hideCreateUser()">Cancel</button>
+          </section>
+
+          <section class="admin-section">
+            <h2>Users</h2>
+            <button onclick="showCreateUser()" style="margin-bottom:1rem">+ Create User</button>
+            <div id="users-list"></div>
+          </section>
+
+          <div id="create-user-form" style="display:none" class="admin-section">
+            <h2>Create User</h2>
+            <form onsubmit="createUser(event)">
+              <input type="text" id="new-user-username" placeholder="Username" required>
+              <input type="email" id="new-user-email" placeholder="Email" required>
+              <input type="password" id="new-user-password" placeholder="Password" required minlength="8">
+              <label style="display:flex;align-items:center;gap:0.5rem;margin:0.5rem 0">
+                <input type="checkbox" id="new-user-admin"> Admin
+              </label>
+              <button type="submit">Create</button>
+              <button type="button" onclick="hideCreateUser()">Cancel</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Editor Screen (full page overlay) -->
+      <div id="editor-screen" class="screen editor-overlay" style="display:none" role="dialog" aria-label="File editor" aria-modal="true">
+        <div class="editor-header">
+          <span id="editor-filename"></span>
+          <div class="editor-header-actions">
+            <button id="editor-download-btn" onclick="downloadCurrentFile()" style="display:none" aria-label="Download file">⬇️ Download</button>
+            <button onclick="closeEditor()" aria-label="Close editor">✕ Close</button>
+          </div>
+        </div>
+        <div id="onlyoffice-editor" role="document"></div>
+      </div>
+
+      <!-- Settings Modal -->
+      <div id="settings-modal" class="modal-overlay" style="display:none" role="dialog" aria-label="User settings" aria-modal="true">
+        <div class="modal-box">
+          <h2>⚙️ User Settings</h2>
+          <form onsubmit="saveUserSettings(event)">
+            <label for="settings-zip">Zip Code (for weather)</label>
+            <input type="text" id="settings-zip" placeholder="e.g. 90210" aria-describedby="zip-help">
+            <small id="zip-help" style="color:#666">Enter your US zip code for local weather</small>
+            <button type="submit">Save</button>
+            <button type="button" onclick="closeSettings()">Cancel</button>
           </form>
+        </div>
+      </div>
+
+      <!-- Share Modal -->
+      <div id="share-modal" class="modal-overlay" style="display:none" role="dialog" aria-label="Share file" aria-modal="true">
+        <div class="modal-box">
+          <h2><i class="bi bi-share"></i> Share: <span id="share-filename"></span></h2>
+          <div style="margin-bottom:1rem">
+            <label for="share-username">Share with user</label>
+            <input type="text" id="share-username" placeholder="Username">
+          </div>
+          <div style="margin-bottom:1rem">
+            <label for="share-permission">Permission</label>
+            <select id="share-permission" class="toolbar-select" style="width:100%;padding:0.5rem">
+              <option value="view">View only</option>
+              <option value="edit">Can edit</option>
+            </select>
+          </div>
+          <div style="margin-bottom:1rem">
+            <label for="share-expiry">Expires in (days, blank = never)</label>
+            <input type="number" id="share-expiry" placeholder="e.g. 7" min="1">
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            <button onclick="shareWithUser()">Share with user</button>
+            <button onclick="generateShareLink()" style="background:#2d6b3f">Generate public link</button>
+            <button type="button" onclick="closeShareModal()" style="background:#333">Cancel</button>
+          </div>
+          <div id="share-result" style="margin-top:1rem;display:none">
+            <label>Share link:</label>
+            <input type="text" id="share-link-output" readonly style="cursor:pointer" onclick="this.select();document.execCommand('copy')">
+            <small style="color:#888">Click to copy</small>
+          </div>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>
