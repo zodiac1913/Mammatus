@@ -192,7 +192,7 @@ function renderRecentFiles(files) {
   // Show last 10 files
   const recent = files.slice(0, 10);
   el.innerHTML = recent.map(f => `
-    <div class="recent-file-item" ondblclick="${f.is_directory ? '' : `openFile('${f.id}', '${f.name}', '${f.mime_type}')`}">
+    <div class="recent-file-item" ondblclick="${f.is_directory ? '' : `openFile('${f.id}', '${escapeAttr(f.name)}', '${f.mime_type}')`}">
       <span class="icon">${f.is_directory ? '📁' : getFileIcon(f.mime_type)}</span>
       <span class="name">${f.name}</span>
       <span class="meta">${timeAgo(f.updated_at)}</span>
@@ -355,6 +355,10 @@ function getFileTypeLabel(file) {
   return 'File';
 }
 
+function escapeAttr(str) {
+  return str.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+}
+
 function renderFileTable(files) {
   const tbody = document.getElementById('file-table-body');
 
@@ -373,14 +377,14 @@ function renderFileTable(files) {
       <td class="col-check"><input type="checkbox" class="file-checkbox" data-id="${f.id}"></td>
       <td class="col-actions">
         <div class="file-actions-cell">
-          <button class="action-dropdown-btn" onclick="toggleFileMenu(event, '${f.id}', '${f.name}', '${f.mime_type}', ${f.is_directory})" title="Actions">
+          <button class="action-dropdown-btn" onclick="toggleFileMenu(event, '${f.id}', '${escapeAttr(f.name)}', '${f.mime_type}', ${f.is_directory})" title="Actions">
             <i class="bi bi-arrow-down-square"></i>
           </button>
         </div>
       </td>
       <td class="col-name">
-        <div class="file-name-cell" ondblclick="${f.is_directory ? `openFolder('${f.id}', '${f.name}')` : `openFile('${f.id}', '${f.name}', '${f.mime_type}')`}">
-          <span class="file-icon">${f.is_directory ? '<i class="bi bi-folder-fill" style="color:#f0c040"></i>' : getFileIconHtml(f)}</span>
+        <div class="file-name-cell" ondblclick="${f.is_directory ? `openFolder('${f.id}', '${escapeAttr(f.name)}')` : `openFile('${f.id}', '${escapeAttr(f.name)}', '${f.mime_type}')`}">
+          <span class="file-icon">${f.is_directory ? (f.is_shared ? '<i class="bi bi-folder-symlink" style="color:#9b59b6"></i>' : '<i class="bi bi-folder-fill" style="color:#f0c040"></i>') : (f.is_shared ? '<i class="bi bi-file-earmark-arrow-down" style="color:#9b59b6"></i>' : getFileIconHtml(f))}</span>
           <span class="file-label">${f.name}</span>
         </div>
       </td>
@@ -429,8 +433,8 @@ async function toggleTrash() {
                   <td style="padding:0.5rem">${f.name}</td>
                   <td style="padding:0.5rem;color:#888">${timeAgo(f.deleted_at)}</td>
                   <td style="padding:0.5rem">
-                    <button onclick="restoreFromTrash('${f.file_id}')" style="font-size:0.8rem;padding:0.3rem 0.6rem">Restore</button>
-                    <button onclick="permanentDelete('${f.file_id}')" style="font-size:0.8rem;padding:0.3rem 0.6rem;background:#c0392b">Delete</button>
+                    <button onclick="restoreFromTrash('${f.id}')" style="font-size:0.8rem;padding:0.3rem 0.6rem">Restore</button>
+                    <button onclick="permanentDelete('${f.id}')" style="font-size:0.8rem;padding:0.3rem 0.6rem;background:#c0392b">Delete</button>
                   </td>
                 </tr>
               `).join('')}
@@ -1105,15 +1109,17 @@ async function loadAdminData() {
     navigateTo('dashboard');
     return;
   }
-  const [settingsData, usersData] = await Promise.all([
+  const [settingsData, usersData, groupsData] = await Promise.all([
     api('/api/admin/settings'),
     api('/api/admin/users'),
+    api('/api/groups'),
   ]);
 
   document.getElementById('allow-reg-toggle').checked =
     settingsData.settings.allow_registration === 'true';
 
   renderUsersList(usersData.users);
+  renderGroupsList(groupsData.groups);
 }
 
 function renderUsersList(users) {
@@ -1134,6 +1140,7 @@ function renderUsersList(users) {
         ${u.id !== currentUser.id ? `
           <button onclick="toggleUserActive('${u.id}', ${!u.is_active})">${u.is_active ? 'Deactivate' : 'Activate'}</button>
           <button onclick="toggleUserAdmin('${u.id}', ${!u.is_admin})">${u.is_admin ? 'Remove Admin' : 'Make Admin'}</button>
+          <button onclick="resetUserPassword('${u.id}', '${u.username}')">Reset Password</button>
           <button onclick="deleteUser('${u.id}')">Delete</button>
         ` : '(you)'}
       </div>
@@ -1173,6 +1180,23 @@ async function deleteUser(userId) {
   loadAdminData();
 }
 
+async function resetUserPassword(userId, username) {
+  const newPassword = prompt(`New password for ${username} (min 8 chars):`);
+  if (!newPassword || newPassword.length < 8) {
+    if (newPassword) alert('Password must be at least 8 characters');
+    return;
+  }
+  try {
+    await api(`/api/admin/users/${userId}/password`, {
+      method: 'PUT',
+      body: { password: newPassword },
+    });
+    showNotification(`Password reset for ${username}`, 'success');
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
 function showCreateUser() {
   document.getElementById('create-user-form').style.display = '';
 }
@@ -1197,6 +1221,116 @@ async function createUser(e) {
     loadAdminData();
   } catch (err) {
     alert('Failed to create user: ' + err.message);
+  }
+}
+
+// ============================================================
+// Groups Management (Admin)
+// ============================================================
+
+function renderGroupsList(groups) {
+  const el = document.getElementById('groups-list');
+  if (!groups || groups.length === 0) {
+    el.innerHTML = '<p style="color:#888">No groups yet</p>';
+    return;
+  }
+  el.innerHTML = groups.map(g => `
+    <div class="admin-section" style="padding:1rem;margin-bottom:0.75rem">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
+        <strong>${g.name}</strong>
+        <span style="color:#888;font-size:0.8rem">${g.member_count} members</span>
+      </div>
+      ${g.description ? `<p style="color:#888;font-size:0.85rem;margin-bottom:0.5rem">${g.description}</p>` : ''}
+      <div style="display:flex;gap:0.5rem;margin-bottom:0.5rem">
+        <input type="text" id="add-member-${g.id}" placeholder="Add username" style="flex:1;padding:0.3rem 0.5rem;font-size:0.85rem">
+        <button onclick="addGroupMember('${g.id}')" style="padding:0.3rem 0.6rem;font-size:0.8rem">Add</button>
+        <button onclick="viewGroupMembers('${g.id}', '${g.name}')" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#333">Members</button>
+        <button onclick="deleteGroup('${g.id}')" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#c0392b">Delete</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function createGroup() {
+  const name = document.getElementById('new-group-name').value.trim();
+  if (!name) return;
+  try {
+    await api('/api/groups', { method: 'POST', body: { name } });
+    document.getElementById('new-group-name').value = '';
+    showNotification(`Group "${name}" created`, 'success');
+    loadAdminData();
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
+async function addGroupMember(groupId) {
+  const input = document.getElementById(`add-member-${groupId}`);
+  const username = input.value.trim();
+  if (!username) return;
+  try {
+    await api(`/api/groups/${groupId}/members`, { method: 'POST', body: { username } });
+    input.value = '';
+    showNotification(`Added ${username} to group`, 'success');
+    loadAdminData();
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
+async function viewGroupMembers(groupId, groupName) {
+  try {
+    const data = await api(`/api/groups/${groupId}/members`);
+    const members = data.members || [];
+
+    const html = `
+      <div class="modal-overlay" id="members-modal" onclick="if(event.target===this)this.remove()">
+        <div class="modal-box" style="min-width:400px">
+          <h2><i class="bi bi-people"></i> ${groupName} Members</h2>
+          ${members.length === 0 ? '<p style="color:#888">No members yet</p>' : `
+            <table style="width:100%;border-collapse:collapse">
+              ${members.map(m => `
+                <tr style="border-bottom:1px solid #2a2a2a">
+                  <td style="padding:0.5rem"><strong>${m.username}</strong></td>
+                  <td style="padding:0.5rem;color:#888">${m.email}</td>
+                  <td style="padding:0.5rem">
+                    <button onclick="removeGroupMember('${groupId}', '${m.id}')" style="font-size:0.8rem;padding:0.2rem 0.5rem;background:#c0392b">Remove</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </table>
+          `}
+          <div style="margin-top:1rem;text-align:right">
+            <button onclick="document.getElementById('members-modal').remove()">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.insertAdjacentHTML('beforeend', html);
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
+async function removeGroupMember(groupId, userId) {
+  try {
+    await api(`/api/groups/${groupId}/members/${userId}`, { method: 'DELETE' });
+    document.getElementById('members-modal').remove();
+    showNotification('Member removed', 'success');
+    loadAdminData();
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
+}
+
+async function deleteGroup(groupId) {
+  if (!confirm('Delete this group? All group shares will be revoked.')) return;
+  try {
+    await api(`/api/groups/${groupId}`, { method: 'DELETE' });
+    showNotification('Group deleted', 'success');
+    loadAdminData();
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
   }
 }
 
@@ -1417,19 +1551,25 @@ function closeShareModal() {
 
 async function shareWithUser() {
   const username = document.getElementById('share-username').value.trim();
-  if (!username) { alert('Enter a username'); return; }
+  const groupName = document.getElementById('share-group').value.trim();
+
+  if (!username && !groupName) { alert('Enter a username or group name'); return; }
 
   try {
-    await api('/api/shares/create', {
-      method: 'POST',
-      body: {
-        file_id: shareFileId,
-        shared_with_username: username,
-        permission: document.getElementById('share-permission').value,
-        expires_in_days: document.getElementById('share-expiry').value ? Number(document.getElementById('share-expiry').value) : null,
-      },
-    });
-    showNotification(`Shared with ${username}`, 'success');
+    const body = {
+      file_id: shareFileId,
+      permission: document.getElementById('share-permission').value,
+      expires_in_days: document.getElementById('share-expiry').value ? Number(document.getElementById('share-expiry').value) : null,
+    };
+
+    if (username) {
+      body.shared_with_username = username;
+    } else {
+      body.shared_with_group = groupName;
+    }
+
+    await api('/api/shares/create', { method: 'POST', body });
+    showNotification(`Shared with ${username || groupName}`, 'success');
     closeShareModal();
   } catch (err) {
     alert('Share failed: ' + err.message);
@@ -1619,41 +1759,89 @@ async function uploadPublicFile(e) {
 }
 
 // ============================================================
-// Shared With Me
+// Shared With Me + My Shares
 // ============================================================
 async function loadSharedFiles() {
   try {
-    const data = await api('/api/shares/shared-with-me');
-    renderSharedFiles(data.shares);
+    const [sharedWithMe, myShares] = await Promise.all([
+      api('/api/shares/shared-with-me'),
+      api('/api/shares/my'),
+    ]);
+    renderSharedFiles(sharedWithMe.shares, myShares.shares);
   } catch (err) {
     document.getElementById('shared-table-body').innerHTML = `<tr><td colspan="5" style="text-align:center;padding:2rem;color:#666">Failed to load: ${err.message}</td></tr>`;
   }
 }
 
-function renderSharedFiles(shares) {
+function renderSharedFiles(sharedWithMe, myShares) {
   const tbody = document.getElementById('shared-table-body');
-  if (shares.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:3rem;color:#666">No files have been shared with you yet.</td></tr>`;
-    return;
+  
+  let html = '';
+
+  // My shares section
+  if (myShares && myShares.length > 0) {
+    html += `<tr><td colspan="5" style="padding:1rem;font-weight:bold;color:#4a9eff;border-bottom:1px solid #2a2a2a">Files you shared</td></tr>`;
+    html += `<tr style="color:#888;font-size:0.8rem;border-bottom:1px solid #2a2a2a">
+      <td style="padding:0.5rem">Name</td>
+      <td style="padding:0.5rem">Permission</td>
+      <td style="padding:0.5rem">Shared To</td>
+      <td style="padding:0.5rem">Type</td>
+      <td style="padding:0.5rem">Actions</td>
+    </tr>`;
+    html += myShares.map(s => `
+      <tr>
+        <td class="col-name"><span class="file-label">${s.file_name}</span></td>
+        <td class="col-type">${s.permission}</td>
+        <td class="col-size">${s.shared_with || s.shared_with_group || 'Public link'}</td>
+        <td class="col-modified">${s.share_token ? '<i class="bi bi-link-45deg"></i> Link' : (s.shared_with ? '<i class="bi bi-person"></i> User' : '<i class="bi bi-people"></i> Group')}</td>
+        <td class="col-actions">
+          <div class="file-actions-cell">
+            <button onclick="revokeShare('${s.id}')" title="Revoke"><i class="bi bi-x-circle" style="color:#ff5555"></i></button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
   }
-  tbody.innerHTML = shares.map(s => `
-    <tr>
-      <td class="col-name">
-        <div class="file-name-cell">
-          <span class="file-icon">${getFileIconHtml(s)}</span>
-          <span class="file-label">${s.file_name}</span>
-        </div>
-      </td>
-      <td class="col-type">${s.permission}</td>
-      <td class="col-size">${formatSize(s.size)}</td>
-      <td class="col-modified">${s.owner}</td>
-      <td class="col-actions">
-        <div class="file-actions-cell">
-          <button onclick="downloadSharedFile('${s.file_id}')" title="Download"><i class="bi bi-download"></i></button>
-        </div>
-      </td>
-    </tr>
-  `).join('');
+
+  // Shared with me section
+  if (sharedWithMe && sharedWithMe.length > 0) {
+    html += `<tr><td colspan="5" style="padding:1rem;font-weight:bold;color:#27ae60;border-bottom:1px solid #2a2a2a">Shared with you</td></tr>`;
+    html += sharedWithMe.map(s => `
+      <tr>
+        <td class="col-name">
+          <div class="file-name-cell">
+            <span class="file-icon"><i class="bi bi-file-earmark-arrow-down" style="color:#9b59b6"></i></span>
+            <span class="file-label">${s.file_name}</span>
+          </div>
+        </td>
+        <td class="col-type">${s.permission}</td>
+        <td class="col-size">${formatSize(s.size)}</td>
+        <td class="col-modified">${s.owner}</td>
+        <td class="col-actions">
+          <div class="file-actions-cell">
+            <button onclick="downloadSharedFile('${s.file_id}')" title="Download"><i class="bi bi-download"></i></button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  if (!html) {
+    html = `<tr><td colspan="5" style="text-align:center;padding:3rem;color:#666">No shares yet.</td></tr>`;
+  }
+
+  tbody.innerHTML = html;
+}
+
+async function revokeShare(shareId) {
+  if (!confirm('Revoke this share?')) return;
+  try {
+    await api(`/api/shares/revoke/${shareId}`, { method: 'DELETE' });
+    showNotification('Share revoked', 'success');
+    loadSharedFiles();
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
 }
 
 function downloadSharedFile(fileId) {

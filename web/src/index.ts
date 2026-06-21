@@ -12,6 +12,7 @@ import { sharesRoutes } from "./routes/shares";
 import { publicFilesRoutes } from "./routes/public-files";
 import { chunkedUploadRoutes } from "./routes/chunked-upload";
 import { syncRoutes } from "./routes/sync";
+import { groupsRoutes } from "./routes/groups";
 import { db } from "./db/client";
 import { runMigrations } from "./db/migrate";
 import { storageInit } from "./storage/ffi";
@@ -38,16 +39,39 @@ app.get("/api/files/:id/view", async (c) => {
   const payload = await verifyToken(tokenParam);
   if (!payload) return c.json({ error: "Invalid token" }, 401);
 
-  const files = await db`
-    SELECT name, path, mime_type FROM files
+  // Check own files first
+  let files = await db`
+    SELECT name, path, mime_type, user_id FROM files
     WHERE id = ${fileId} AND user_id = ${payload.sub} AND is_directory = false
   `;
+
+  // If not own file, check shared access
+  if (files.length === 0) {
+    files = await db`
+      SELECT f.name, f.path, f.mime_type, f.user_id FROM files f
+      WHERE f.id = ${fileId} AND f.is_directory = false
+      AND EXISTS (
+        WITH RECURSIVE parent_chain AS (
+          SELECT id, parent_id FROM files WHERE id = ${fileId}
+          UNION ALL
+          SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
+        )
+        SELECT 1 FROM file_shares fs
+        JOIN parent_chain pc ON fs.file_id = pc.id
+        WHERE (
+          fs.shared_with_id = ${payload.sub}
+          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${payload.sub})
+        )
+        AND (fs.expires_at IS NULL OR fs.expires_at > now())
+      )
+    `;
+  }
 
   if (files.length === 0) return c.json({ error: "File not found" }, 404);
 
   const fileInfo = files[0];
   const { storageReadFile } = await import("./storage/ffi");
-  const content = storageReadFile(payload.sub, fileInfo.path);
+  const content = storageReadFile(fileInfo.user_id, fileInfo.path);
 
   if (!content) return c.json({ error: "File not found on disk" }, 404);
 
@@ -68,6 +92,7 @@ app.route("/api/shares", sharesRoutes);
 app.route("/api/public", publicFilesRoutes);
 app.route("/api/upload", chunkedUploadRoutes);
 app.route("/api/sync", syncRoutes);
+app.route("/api/groups", groupsRoutes);
 
 // Health check
 app.get("/health", (c) => c.json({ status: "ok" }));

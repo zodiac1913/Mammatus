@@ -26,7 +26,7 @@ filesRoutes.get("/", async (c) => {
   if (foldersOnly) {
     const files = await db`
       SELECT id, name, path, is_directory, parent_id FROM files
-      WHERE user_id = ${user.sub} AND is_directory = true AND is_trashed = false
+      WHERE user_id = ${user.sub} AND is_directory = true
       ORDER BY name ASC
     `;
     return c.json({ files });
@@ -37,7 +37,7 @@ filesRoutes.get("/", async (c) => {
     const files = await db`
       SELECT id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at
       FROM files
-      WHERE user_id = ${user.sub} AND is_directory = false AND is_trashed = false
+      WHERE user_id = ${user.sub} AND is_directory = false
       ORDER BY updated_at DESC
       LIMIT 10
     `;
@@ -46,19 +46,70 @@ filesRoutes.get("/", async (c) => {
 
   let files;
   if (parentId) {
-    files = await db`
-      SELECT id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at
-      FROM files
-      WHERE user_id = ${user.sub} AND parent_id = ${parentId} AND is_trashed = false
-      ORDER BY is_directory DESC, name ASC
-    `;
+    // Check if this is the user's own folder OR a shared folder
+    const ownFolder = await db`SELECT id FROM files WHERE id = ${parentId} AND user_id = ${user.sub}`;
+    
+    if (ownFolder.length > 0) {
+      // Own folder — normal listing
+      files = await db`
+        SELECT id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at, false as is_shared
+        FROM files
+        WHERE user_id = ${user.sub} AND parent_id = ${parentId}
+        ORDER BY is_directory DESC, name ASC
+      `;
+    } else {
+      // Check if user has share access to this folder (or a parent of it)
+      const sharedAccess = await db`
+        WITH RECURSIVE parent_chain AS (
+          SELECT id, parent_id FROM files WHERE id = ${parentId}
+          UNION ALL
+          SELECT f.id, f.parent_id FROM files f JOIN parent_chain pc ON f.id = pc.parent_id
+        )
+        SELECT fs.id FROM file_shares fs
+        JOIN parent_chain pc ON fs.file_id = pc.id
+        WHERE (
+          fs.shared_with_id = ${user.sub}
+          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+        )
+        AND (fs.expires_at IS NULL OR fs.expires_at > now())
+        LIMIT 1
+      `;
+
+      if (sharedAccess.length > 0) {
+        // Has share access — list the folder contents
+        files = await db`
+          SELECT id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at, true as is_shared
+          FROM files
+          WHERE parent_id = ${parentId}
+          ORDER BY is_directory DESC, name ASC
+        `;
+      } else {
+        return c.json({ error: "Access denied" }, 403);
+      }
+    }
   } else {
-    files = await db`
-      SELECT id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at
+    // Root level: show own files + shared files
+    const ownFiles = await db`
+      SELECT id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at, false as is_shared
       FROM files
-      WHERE user_id = ${user.sub} AND parent_id IS NULL AND is_trashed = false
+      WHERE user_id = ${user.sub} AND parent_id IS NULL
       ORDER BY is_directory DESC, name ASC
     `;
+
+    // Get files shared with this user (direct + group)
+    const sharedFiles = await db`
+      SELECT f.id, f.name, f.path, f.mime_type, f.size, f.is_directory, f.parent_id, f.created_at, f.updated_at, true as is_shared
+      FROM file_shares fs
+      JOIN files f ON f.id = fs.file_id
+      WHERE (
+        fs.shared_with_id = ${user.sub}
+        OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+      )
+      AND (fs.expires_at IS NULL OR fs.expires_at > now())
+      ORDER BY f.is_directory DESC, f.name ASC
+    `;
+
+    files = [...ownFiles, ...sharedFiles];
   }
 
   // Calculate folder sizes
@@ -211,64 +262,95 @@ filesRoutes.post("/favorite", async (c) => {
   }
 });
 
-// Get trash
+// Get trash (purgatory)
 filesRoutes.get("/trash", async (c) => {
   const user = c.get("user");
   const files = await db`
-    SELECT t.id, t.file_id, t.deleted_at, f.name, f.path, f.size, f.is_directory
-    FROM trash t
-    JOIN files f ON f.id = t.file_id
-    WHERE t.user_id = ${user.sub}
-    ORDER BY t.deleted_at DESC
+    SELECT id, name, path, mime_type, size, is_directory, original_parent_id, deleted_at
+    FROM purgatory
+    WHERE user_id = ${user.sub}
+    ORDER BY deleted_at DESC
   `;
   return c.json({ files });
 });
 
-// Restore from trash
+// Restore from purgatory
 filesRoutes.post("/trash/:id/restore", async (c) => {
   const user = c.get("user");
   const fileId = c.req.param("id");
-  
-  const trashItems = await db`
-    SELECT t.original_parent_id FROM trash t WHERE t.file_id = ${fileId} AND t.user_id = ${user.sub}
-  `;
-  if (trashItems.length === 0) return c.json({ error: "Not in trash" }, 404);
 
-  await db`UPDATE files SET is_trashed = false WHERE id = ${fileId} AND user_id = ${user.sub}`;
-  await db`DELETE FROM trash WHERE file_id = ${fileId} AND user_id = ${user.sub}`;
+  const items = await db`
+    SELECT id, name, path, mime_type, size, is_directory, original_parent_id
+    FROM purgatory WHERE id = ${fileId} AND user_id = ${user.sub}
+  `;
+  if (items.length === 0) return c.json({ error: "Not in trash" }, 404);
+
+  const item = items[0];
+
+  // Check if a file with same path exists now — if so, rename restored file
+  const existing = await db`SELECT id FROM files WHERE user_id = ${user.sub} AND path = ${item.path}`;
+  const restoredPath = existing.length > 0 ? `${item.path}_restored_${Date.now()}` : item.path;
+  const restoredName = existing.length > 0 ? `${item.name} (restored)` : item.name;
+
+  // Move back to files table
+  await db`
+    INSERT INTO files (id, user_id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at)
+    VALUES (${item.id}, ${user.sub}, ${restoredName}, ${restoredPath}, ${item.mime_type}, ${item.size}, ${item.is_directory}, ${item.original_parent_id}, now(), now())
+    ON CONFLICT (id) DO NOTHING
+  `;
+
+  // Remove from purgatory
+  await db`DELETE FROM purgatory WHERE id = ${fileId}`;
+
   return c.json({ restored: true });
 });
 
-// Permanently delete from trash
+// Permanently delete from purgatory
 filesRoutes.delete("/trash/:id", async (c) => {
   const user = c.get("user");
   const fileId = c.req.param("id");
-  
-  await db`DELETE FROM trash WHERE file_id = ${fileId} AND user_id = ${user.sub}`;
-  await db`DELETE FROM files WHERE id = ${fileId} AND user_id = ${user.sub}`;
+
+  // Actually delete from storage now
+  const items = await db`SELECT path, is_directory FROM purgatory WHERE id = ${fileId} AND user_id = ${user.sub}`;
+  if (items.length > 0) {
+    if (items[0].is_directory) {
+      try { storageDeleteDir(user.sub, items[0].path); } catch (e) {}
+    } else {
+      try { storageDeleteFile(user.sub, items[0].path); } catch (e) {}
+    }
+  }
+
+  await db`DELETE FROM purgatory WHERE id = ${fileId} AND user_id = ${user.sub}`;
   return c.json({ deleted: true });
 });
 
-// Empty all trash
+// Empty all purgatory
 filesRoutes.post("/trash/empty", async (c) => {
   const user = c.get("user");
-  const trashFiles = await db`SELECT file_id FROM trash WHERE user_id = ${user.sub}`;
-  
-  if (trashFiles.length > 0) {
-    const ids = trashFiles.map((t: any) => t.file_id);
-    await db`DELETE FROM trash WHERE user_id = ${user.sub}`;
-    await db`DELETE FROM files WHERE id = ANY(${ids}) AND user_id = ${user.sub}`;
+  const items = await db`SELECT path, is_directory FROM purgatory WHERE user_id = ${user.sub}`;
+
+  // Delete all from storage
+  for (const item of items) {
+    try {
+      if (item.is_directory) {
+        storageDeleteDir(user.sub, item.path);
+      } else {
+        storageDeleteFile(user.sub, item.path);
+      }
+    } catch (e) {}
   }
+
+  await db`DELETE FROM purgatory WHERE user_id = ${user.sub}`;
   return c.json({ emptied: true });
 });
 
-// Delete file or directory (soft delete - moves to trash)
+// Delete file or directory (moves to purgatory)
 filesRoutes.delete("/:id", async (c) => {
   const user = c.get("user");
   const fileId = c.req.param("id");
 
   const files = await db`
-    SELECT id, path, is_directory FROM files
+    SELECT id, name, path, mime_type, size, is_directory, parent_id FROM files
     WHERE id = ${fileId} AND user_id = ${user.sub}
   `;
 
@@ -279,47 +361,42 @@ filesRoutes.delete("/:id", async (c) => {
   const fileInfo = files[0];
 
   if (fileInfo.is_directory) {
-    // Recursively delete all children from DB and storage
+    // Recursively move all children to purgatory
     const allChildren = await db`
       WITH RECURSIVE folder_tree AS (
-        SELECT id, path, is_directory FROM files WHERE parent_id = ${fileId}
+        SELECT id, name, path, mime_type, size, is_directory, parent_id FROM files WHERE parent_id = ${fileId}
         UNION ALL
-        SELECT f.id, f.path, f.is_directory FROM files f JOIN folder_tree ft ON f.parent_id = ft.id
+        SELECT f.id, f.name, f.path, f.mime_type, f.size, f.is_directory, f.parent_id FROM files f JOIN folder_tree ft ON f.parent_id = ft.id
       )
-      SELECT id, path, is_directory FROM folder_tree
+      SELECT id, name, path, mime_type, size, is_directory, parent_id FROM folder_tree
     `;
 
-    // Delete files from storage (files first, then dirs in reverse)
-    const childFiles = allChildren.filter((c: any) => !c.is_directory);
-    const childDirs = allChildren.filter((c: any) => c.is_directory);
-
-    for (const child of childFiles) {
-      storageDeleteFile(user.sub, child.path);
-    }
-    // Delete dirs deepest first (reverse order)
-    for (const child of childDirs.reverse()) {
-      try { storageDeleteDir(user.sub, child.path); } catch (e) {}
+    // Move children to purgatory
+    for (const child of allChildren) {
+      await db`
+        INSERT INTO purgatory (id, user_id, name, path, mime_type, size, is_directory, original_parent_id, deleted_at)
+        VALUES (${child.id}, ${user.sub}, ${child.name}, ${child.path}, ${child.mime_type}, ${child.size}, ${child.is_directory}, ${child.parent_id}, now())
+        ON CONFLICT (id) DO NOTHING
+      `;
     }
 
-    // Delete all children from DB
+    // Delete children from files
     if (allChildren.length > 0) {
       const childIds = allChildren.map((c: any) => c.id);
       await db`DELETE FROM files WHERE id = ANY(${childIds})`;
     }
-
-    // Delete the folder itself from storage and DB
-    try { storageDeleteDir(user.sub, fileInfo.path); } catch (e) {}
-  } else {
-    storageDeleteFile(user.sub, fileInfo.path);
   }
 
-  await db`UPDATE files SET is_trashed = true WHERE id = ${fileId}`;
-  const parentInfo = await db`SELECT parent_id FROM files WHERE id = ${fileId}`;
+  // Move the item itself to purgatory
   await db`
-    INSERT INTO trash (user_id, file_id, original_parent_id)
-    VALUES (${user.sub}, ${fileId}, ${parentInfo.length > 0 ? parentInfo[0].parent_id : null})
-    ON CONFLICT DO NOTHING
+    INSERT INTO purgatory (id, user_id, name, path, mime_type, size, is_directory, original_parent_id, deleted_at)
+    VALUES (${fileInfo.id}, ${user.sub}, ${fileInfo.name}, ${fileInfo.path}, ${fileInfo.mime_type}, ${fileInfo.size}, ${fileInfo.is_directory}, ${fileInfo.parent_id}, now())
+    ON CONFLICT (id) DO NOTHING
   `;
+
+  // Remove from files table
+  await db`DELETE FROM files WHERE id = ${fileId}`;
+
   return c.json({ success: true });
 });
 

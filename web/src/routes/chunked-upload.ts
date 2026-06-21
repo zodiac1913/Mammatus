@@ -26,6 +26,13 @@ chunkedUploadRoutes.post("/", async (c) => {
     return c.json({ error: "Missing x-file-name, x-chunk-index, or x-total-chunks headers" }, 400);
   }
 
+  // Sanitize filename — strip problematic characters
+  const sanitizedFilename = filename
+    .replace(/[<>:"/\\|?*]/g, '') // Remove filesystem-unsafe chars
+    .replace(/[''`]/g, '')        // Remove quotes that break JS
+    .replace(/\s+/g, ' ')         // Collapse whitespace
+    .trim();
+
   // Check upload size limit on first chunk
   if (chunkIndex === 0 && totalSize > 0) {
     const profiles = await db`SELECT max_upload_bytes, storage_quota_bytes FROM user_profiles WHERE user_id = ${user.sub}`;
@@ -49,7 +56,7 @@ chunkedUploadRoutes.post("/", async (c) => {
   }
 
   const chunk = Buffer.from(await c.req.arrayBuffer());
-  const tmpFile = path.join(UPLOAD_TMP, `${user.sub}_${filename}`);
+  const tmpFile = path.join(UPLOAD_TMP, `${user.sub}_${sanitizedFilename}`);
 
   // First chunk creates, rest append
   if (chunkIndex === 0) {
@@ -63,11 +70,11 @@ chunkedUploadRoutes.post("/", async (c) => {
     const content = fs.readFileSync(tmpFile);
 
     // Determine storage path
-    let filePath = filename;
+    let filePath = sanitizedFilename;
     if (parentId) {
       const parent = await db`SELECT path FROM files WHERE id = ${parentId} AND user_id = ${user.sub}`;
       if (parent.length > 0) {
-        filePath = `${parent[0].path}/${filename}`;
+        filePath = `${parent[0].path}/${sanitizedFilename}`;
       }
     }
 
@@ -81,7 +88,7 @@ chunkedUploadRoutes.post("/", async (c) => {
     // Upsert file metadata
     const [record] = await db`
       INSERT INTO files (user_id, name, path, mime_type, size, is_directory, parent_id)
-      VALUES (${user.sub}, ${filename}, ${filePath}, ${mimeType}, ${content.length}, false, ${parentId})
+      VALUES (${user.sub}, ${sanitizedFilename}, ${filePath}, ${mimeType}, ${content.length}, false, ${parentId})
       ON CONFLICT (user_id, path) DO UPDATE
       SET size = ${content.length}, mime_type = ${mimeType}, updated_at = now()
       RETURNING id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at

@@ -87,6 +87,17 @@ adminRoutes.patch("/users/:id", async (c) => {
     return c.json({ error: "Cannot remove your own admin status" }, 400);
   }
 
+  // Prevent deactivating or removing admin from the last active admin
+  if (("is_admin" in setValues && !setValues.is_admin) || ("is_active" in setValues && !setValues.is_active)) {
+    const targetUser = await db`SELECT is_admin FROM users WHERE id = ${userId}`;
+    if (targetUser.length > 0 && targetUser[0].is_admin) {
+      const activeAdmins = await db`SELECT COUNT(*) as count FROM users WHERE is_admin = true AND is_active = true`;
+      if (parseInt(activeAdmins[0].count) <= 1) {
+        return c.json({ error: "Cannot deactivate or demote the last active admin" }, 400);
+      }
+    }
+  }
+
   // Build dynamic update
   if ("is_admin" in setValues && "is_active" in setValues) {
     await db`
@@ -109,6 +120,21 @@ adminRoutes.patch("/users/:id", async (c) => {
   `;
 
   return c.json({ user });
+});
+
+// Reset user password
+adminRoutes.put("/users/:id/password", async (c) => {
+  const userId = c.req.param("id");
+  const { password } = await c.req.json();
+
+  if (!password || password.length < 8) {
+    return c.json({ error: "Password must be at least 8 characters" }, 400);
+  }
+
+  const passwordHash = await hashPassword(password);
+  await db`UPDATE users SET password_hash = ${passwordHash}, updated_at = now() WHERE id = ${userId}`;
+
+  return c.json({ success: true });
 });
 
 // Delete user

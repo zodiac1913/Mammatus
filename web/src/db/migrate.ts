@@ -126,6 +126,37 @@ export async function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_file_shares_token ON file_shares(share_token)
   `;
 
+  // Prevent duplicate user shares
+  await db`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_file_shares_unique_user
+    ON file_shares(file_id, shared_with_id) WHERE shared_with_id IS NOT NULL
+  `;
+
+  // Groups
+  await db`
+    CREATE TABLE IF NOT EXISTS groups (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      name TEXT NOT NULL UNIQUE,
+      description TEXT,
+      created_by UUID NOT NULL REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
+  await db`
+    CREATE TABLE IF NOT EXISTS group_members (
+      group_id UUID NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (group_id, user_id)
+    )
+  `;
+
+  // Add group sharing to file_shares
+  await db`
+    ALTER TABLE file_shares ADD COLUMN IF NOT EXISTS shared_with_group_id UUID REFERENCES groups(id) ON DELETE CASCADE
+  `;
+
   // Public folder storage (shared across all users)
   await db`
     CREATE TABLE IF NOT EXISTS public_files (
@@ -157,20 +188,28 @@ export async function runMigrations() {
     )
   `;
 
-  // Trash (soft delete)
+  // Purgatory - holds deleted files separately from main table
   await db`
-    CREATE TABLE IF NOT EXISTS trash (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    CREATE TABLE IF NOT EXISTS purgatory (
+      id UUID PRIMARY KEY,
       user_id UUID NOT NULL REFERENCES users(id),
-      file_id UUID NOT NULL REFERENCES files(id),
+      name TEXT NOT NULL,
+      path TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      size BIGINT NOT NULL DEFAULT 0,
+      is_directory BOOLEAN NOT NULL DEFAULT false,
       original_parent_id UUID,
       deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `;
 
   await db`
-    ALTER TABLE files ADD COLUMN IF NOT EXISTS is_trashed BOOLEAN NOT NULL DEFAULT false
+    CREATE INDEX IF NOT EXISTS idx_purgatory_user ON purgatory(user_id)
   `;
+
+  // Remove old trash system if it exists
+  await db`DROP TABLE IF EXISTS trash CASCADE`;
+  await db`ALTER TABLE files DROP COLUMN IF EXISTS is_trashed`;
 
   console.log("Migrations complete.");
 }

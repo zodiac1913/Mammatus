@@ -11,10 +11,10 @@ sharesRoutes.use("/my", authMiddleware);
 sharesRoutes.use("/shared-with-me", authMiddleware);
 sharesRoutes.use("/revoke/*", authMiddleware);
 
-// Create a share (with user or public link)
+// Create a share (with user, group, or public link)
 sharesRoutes.post("/create", async (c) => {
   const user = c.get("user");
-  const { file_id, shared_with_username, permission, expires_in_days } = await c.req.json();
+  const { file_id, shared_with_username, shared_with_group, permission, expires_in_days } = await c.req.json();
 
   if (!file_id) return c.json({ error: "file_id is required" }, 400);
 
@@ -23,13 +23,19 @@ sharesRoutes.post("/create", async (c) => {
   if (files.length === 0) return c.json({ error: "File not found or not owned by you" }, 404);
 
   let sharedWithId = null;
+  let sharedWithGroupId = null;
   let shareToken = null;
 
   if (shared_with_username) {
-    // Share with specific user
-    const users = await db`SELECT id FROM users WHERE username = ${shared_with_username} AND is_active = true`;
+    // Share with specific user (case-insensitive)
+    const users = await db`SELECT id FROM users WHERE LOWER(username) = LOWER(${shared_with_username}) AND is_active = true`;
     if (users.length === 0) return c.json({ error: "User not found" }, 404);
     sharedWithId = users[0].id;
+  } else if (shared_with_group) {
+    // Share with group
+    const groups = await db`SELECT id FROM groups WHERE LOWER(name) = LOWER(${shared_with_group})`;
+    if (groups.length === 0) return c.json({ error: "Group not found" }, 404);
+    sharedWithGroupId = groups[0].id;
   } else {
     // Create public share link
     shareToken = crypto.randomBytes(24).toString("hex");
@@ -37,13 +43,20 @@ sharesRoutes.post("/create", async (c) => {
 
   const expiresAt = expires_in_days ? new Date(Date.now() + expires_in_days * 86400000) : null;
 
-  const [share] = await db`
-    INSERT INTO file_shares (file_id, owner_id, shared_with_id, share_token, permission, expires_at)
-    VALUES (${file_id}, ${user.sub}, ${sharedWithId}, ${shareToken}, ${permission || "view"}, ${expiresAt})
-    RETURNING id, file_id, shared_with_id, share_token, permission, expires_at, created_at
-  `;
+  try {
+    const [share] = await db`
+      INSERT INTO file_shares (file_id, owner_id, shared_with_id, shared_with_group_id, share_token, permission, expires_at)
+      VALUES (${file_id}, ${user.sub}, ${sharedWithId}, ${sharedWithGroupId}, ${shareToken}, ${permission || "view"}, ${expiresAt})
+      RETURNING id, file_id, shared_with_id, shared_with_group_id, share_token, permission, expires_at, created_at
+    `;
 
-  return c.json({ share }, 201);
+    return c.json({ share }, 201);
+  } catch (err: any) {
+    if (err.code === '23505') {
+      return c.json({ error: "Already shared" }, 409);
+    }
+    throw err;
+  }
 });
 
 // Get shares I created
@@ -51,17 +64,18 @@ sharesRoutes.get("/my", async (c) => {
   const user = c.get("user");
   const shares = await db`
     SELECT fs.id, fs.file_id, fs.share_token, fs.permission, fs.expires_at, fs.created_at,
-           f.name as file_name, u.username as shared_with
+           f.name as file_name, u.username as shared_with, g.name as shared_with_group
     FROM file_shares fs
     JOIN files f ON f.id = fs.file_id
     LEFT JOIN users u ON u.id = fs.shared_with_id
+    LEFT JOIN groups g ON g.id = fs.shared_with_group_id
     WHERE fs.owner_id = ${user.sub}
     ORDER BY fs.created_at DESC
   `;
   return c.json({ shares });
 });
 
-// Get files shared with me
+// Get files shared with me (direct + group shares)
 sharesRoutes.get("/shared-with-me", async (c) => {
   const user = c.get("user");
   const shares = await db`
@@ -71,8 +85,11 @@ sharesRoutes.get("/shared-with-me", async (c) => {
     FROM file_shares fs
     JOIN files f ON f.id = fs.file_id
     JOIN users u ON u.id = fs.owner_id
-    WHERE fs.shared_with_id = ${user.sub}
-      AND (fs.expires_at IS NULL OR fs.expires_at > now())
+    WHERE (
+      fs.shared_with_id = ${user.sub}
+      OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+    )
+    AND (fs.expires_at IS NULL OR fs.expires_at > now())
     ORDER BY fs.created_at DESC
   `;
   return c.json({ shares });

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'auth_service.dart';
@@ -93,20 +92,22 @@ class SyncService {
 
   /// Perform a full sync cycle
   Future<SyncResult> sync() async {
-    if (_syncing)
+    if (_syncing) {
       return SyncResult(
         uploaded: 0,
         downloaded: 0,
         deleted: 0,
         errors: ['Already syncing'],
       );
-    if (_syncFolder == null)
+    }
+    if (_syncFolder == null) {
       return SyncResult(
         uploaded: 0,
         downloaded: 0,
         deleted: 0,
         errors: ['No sync folder set'],
       );
+    }
 
     _syncing = true;
     onStatusChange?.call('Syncing...');
