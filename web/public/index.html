@@ -8,6 +8,17 @@
   <link rel="icon" type="image/png" href="/assets/MammatusIcon.png">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
   <link rel="stylesheet" href="/style.css?v=6">
+  <script>
+    // Random background from available mammatus images
+    const backgrounds = [
+      '/assets/MammatusDavidLion.png',
+      '/assets/SleepingInTheStorm.png',
+      '/assets/SleepingInTheStorm2.png',
+      '/assets/Noah.png',
+      '/assets/JonahAndWhale.png'
+    ];
+    document.documentElement.style.setProperty('--bg-image', `url('${backgrounds[Math.floor(Math.random() * backgrounds.length)]}')`);
+  </script>
 </head>
 <body>
   <div id="app">
@@ -170,7 +181,10 @@
             <thead>
               <tr>
                 <th class="col-check" scope="col"><input type="checkbox" id="select-all-files" onchange="toggleSelectAll()" aria-label="Select all files"></th>
-                <th class="col-actions" scope="col" aria-label="Actions"><i class="bi bi-arrow-down-square" aria-hidden="true"></i></th>
+                <th class="col-actions" scope="col" aria-label="Actions">
+                  <i class="bi bi-arrow-down-square" aria-hidden="true"></i>
+                  <button id="bulk-action-btn" class="action-dropdown-btn" onclick="showBulkMenu(event)" style="display:none" aria-label="Bulk actions"></button>
+                </th>
                 <th class="col-name" scope="col" onclick="sortFiles('name')">Name <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
                 <th class="col-type" scope="col">Type</th>
                 <th class="col-size" scope="col" onclick="sortFiles('size')">Size <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
@@ -341,6 +355,15 @@
     </div>
   </div>
 
-  <script src="/app.js?v=6"></script>
+  <script>
+    // Load app.js with a cache-busting timestamp so edge caches don't serve stale files
+    (function() {
+      const v = Date.now();
+      const s = document.createElement('script');
+      s.src = `/app.js?v=${v}`;
+      s.async = false;
+      document.body.appendChild(s);
+    })();
+  </script>
 </body>
 </html>

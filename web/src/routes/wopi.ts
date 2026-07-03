@@ -129,10 +129,34 @@ wopiRoutes.post("/session/:fileId", authMiddleware, async (c) => {
   const user = c.get("user");
   const fileId = c.req.param("fileId");
 
-  const files = await db`
-    SELECT id, name, path, mime_type, size, updated_at
+  // Check own files first
+  let files = await db`
+    SELECT id, name, path, mime_type, size, updated_at, user_id
     FROM files WHERE id = ${fileId} AND user_id = ${user.sub}
   `;
+
+  // If not own file, check shared access
+  if (files.length === 0) {
+    files = await db`
+      SELECT f.id, f.name, f.path, f.mime_type, f.size, f.updated_at, f.user_id
+      FROM files f
+      WHERE f.id = ${fileId}
+      AND EXISTS (
+        WITH RECURSIVE parent_chain AS (
+          SELECT id, parent_id FROM files WHERE id = ${fileId}
+          UNION ALL
+          SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
+        )
+        SELECT 1 FROM file_shares fs
+        JOIN parent_chain pc ON fs.file_id = pc.id
+        WHERE (
+          fs.shared_with_id = ${user.sub}
+          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+        )
+        AND (fs.expires_at IS NULL OR fs.expires_at > now())
+      )
+    `;
+  }
 
   if (files.length === 0) return c.json({ error: "File not found" }, 404);
 
@@ -144,7 +168,7 @@ wopiRoutes.post("/session/:fileId", authMiddleware, async (c) => {
 
   await db`
     INSERT INTO wopi_tokens (token, file_id, user_id, expires_at)
-    VALUES (${wopiToken}, ${fileId}, ${user.sub}, ${expiresAt})
+    VALUES (${wopiToken}, ${fileId}, ${file.user_id || user.sub}, ${expiresAt})
   `;
 
   // Determine the Collabora editor URL based on file type

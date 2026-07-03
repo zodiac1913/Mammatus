@@ -2,33 +2,15 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Bun: Dev Server",
-      "type": "bun",
-      "request": "launch",
-      "program": "${workspaceFolder}/web/src/index.ts",
-      "cwd": "${workspaceFolder}/web",
-      "env": {
-        "DATABASE_URL": "postgres://mammatus:mammatus@localhost:5432/mammatus",
-        "DATA_DIR": "./data",
-        "COLLABORA_URL": "http://localhost:9980",
-        "JWT_SECRET": "dev-secret-change-in-production"
-      },
-      "watchMode": true,
-      "preLaunchTask": "Zig: Build Storage Library"
-    },
-    {
-      "name": "Bun: Dev Server (no watch)",
-      "type": "bun",
-      "request": "launch",
-      "program": "${workspaceFolder}/web/src/index.ts",
-      "cwd": "${workspaceFolder}/web",
-      "env": {
-        "DATABASE_URL": "postgres://mammatus:mammatus@localhost:5432/mammatus",
-        "DATA_DIR": "./data",
-        "COLLABORA_URL": "http://localhost:9980",
-        "JWT_SECRET": "dev-secret-change-in-production"
-      },
-      "preLaunchTask": "Zig: Build Storage Library"
+      "name": "Full Local Dev (All Services)",
+      "preLaunchTask": "Full Local Dev (All Services)",
+      "postDebugTask": "terminate all",
+      "presentation": {
+        "echo": true,
+        "reveal": "always",
+        "focus": false,
+        "panel": "shared"
+      }
     }
   ]
 }

@@ -35,6 +35,35 @@ chunkedUploadRoutes.post("/", async (c) => {
 
   // Check upload size limit on first chunk
   if (chunkIndex === 0 && totalSize > 0) {
+    // Check if uploading to a shared folder — verify edit permission
+    if (parentId) {
+      const ownFolder = await db`SELECT id FROM files WHERE id = ${parentId} AND user_id = ${user.sub}`;
+      if (ownFolder.length === 0) {
+        // Not own folder — check share permission
+        const shareAccess = await db`
+          WITH RECURSIVE parent_chain AS (
+            SELECT id, parent_id FROM files WHERE id = ${parentId}
+            UNION ALL
+            SELECT f.id, f.parent_id FROM files f JOIN parent_chain pc ON f.id = pc.parent_id
+          )
+          SELECT fs.permission FROM file_shares fs
+          JOIN parent_chain pc ON fs.file_id = pc.id
+          WHERE (
+            fs.shared_with_id = ${user.sub}
+            OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+          )
+          AND (fs.expires_at IS NULL OR fs.expires_at > now())
+          LIMIT 1
+        `;
+        if (shareAccess.length === 0) {
+          return c.json({ error: "Access denied" }, 403);
+        }
+        if (shareAccess[0].permission !== 'edit') {
+          return c.json({ error: "You only have view access to this folder" }, 403);
+        }
+      }
+    }
+
     const profiles = await db`SELECT max_upload_bytes, storage_quota_bytes FROM user_profiles WHERE user_id = ${user.sub}`;
     const maxBytes = profiles.length > 0 ? Number(profiles[0].max_upload_bytes) : 10737418240;
     const quotaBytes = profiles.length > 0 ? Number(profiles[0].storage_quota_bytes) : 5368709120;

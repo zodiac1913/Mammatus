@@ -86,3 +86,16 @@ groupsRoutes.delete("/:id", adminMiddleware, async (c) => {
   await db`DELETE FROM groups WHERE id = ${groupId}`;
   return c.json({ deleted: true });
 });
+
+// Get shares for a group
+groupsRoutes.get("/:id/shares", async (c) => {
+  const groupId = c.req.param("id");
+  const shares = await db`
+    SELECT fs.id as share_id, fs.permission, f.name as file_name, f.is_directory
+    FROM file_shares fs
+    JOIN files f ON f.id = fs.file_id
+    WHERE fs.shared_with_group_id = ${groupId}
+    ORDER BY f.name ASC
+  `;
+  return c.json({ shares });
+});

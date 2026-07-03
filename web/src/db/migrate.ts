@@ -132,6 +132,12 @@ export async function runMigrations() {
     ON file_shares(file_id, shared_with_id) WHERE shared_with_id IS NOT NULL
   `;
 
+  // Prevent duplicate group shares
+  await db`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_file_shares_unique_group
+    ON file_shares(file_id, shared_with_group_id) WHERE shared_with_group_id IS NOT NULL
+  `;
+
   // Groups
   await db`
     CREATE TABLE IF NOT EXISTS groups (

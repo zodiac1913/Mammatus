@@ -11,6 +11,8 @@ services:
     volumes:
       - mammatus_data:/data
       - mammatus_db:/var/lib/postgresql/data
+      - ./web/public:/app/web/public
+      - ./web/src:/app/web/src
     cap_add:
       - MKNOD
       - SYS_ADMIN

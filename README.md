@@ -16,7 +16,7 @@ A self-hosted cloud platform. No Jenga towers, no PHP, just files and editing.
 docker compose up --build
 ```
 
-Then open http://localhost:3000. First user to register becomes admin.
+Then open http://localhost:9930. First user to register becomes admin.
 
 ## Development (without Docker)
 

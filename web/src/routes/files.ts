@@ -22,12 +22,12 @@ filesRoutes.get("/", async (c) => {
   const recent = c.req.query("recent");
   const foldersOnly = c.req.query("folders_only");
 
-  // Folders only mode: return all directories for move/copy picker
+  // Folders only mode: return all user's directories for move/copy picker
   if (foldersOnly) {
     const files = await db`
-      SELECT id, name, path, is_directory, parent_id FROM files
+      SELECT DISTINCT id, name, path, is_directory, parent_id FROM files
       WHERE user_id = ${user.sub} AND is_directory = true
-      ORDER BY name ASC
+      ORDER BY path ASC
     `;
     return c.json({ files });
   }
@@ -221,17 +221,82 @@ filesRoutes.get("/:id/download", async (c) => {
   const user = c.get("user");
   const fileId = c.req.param("id");
 
-  const files = await db`
-    SELECT name, path, mime_type FROM files
-    WHERE id = ${fileId} AND user_id = ${user.sub} AND is_directory = false
+  // Check own files first
+  let files = await db`
+    SELECT id, name, path, mime_type, is_directory, user_id FROM files
+    WHERE id = ${fileId} AND user_id = ${user.sub}
   `;
+
+  // If not own file, check shared access
+  if (files.length === 0) {
+    files = await db`
+      SELECT f.id, f.name, f.path, f.mime_type, f.is_directory, f.user_id FROM files f
+      WHERE f.id = ${fileId}
+      AND EXISTS (
+        WITH RECURSIVE parent_chain AS (
+          SELECT id, parent_id FROM files WHERE id = ${fileId}
+          UNION ALL
+          SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
+        )
+        SELECT 1 FROM file_shares fs
+        JOIN parent_chain pc ON fs.file_id = pc.id
+        WHERE (
+          fs.shared_with_id = ${user.sub}
+          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+        )
+        AND (fs.expires_at IS NULL OR fs.expires_at > now())
+      )
+    `;
+  }
 
   if (files.length === 0) {
     return c.json({ error: "File not found" }, 404);
   }
 
   const fileInfo = files[0];
-  const content = storageReadFile(user.sub, fileInfo.path);
+
+  // If it's a directory, zip it
+  if (fileInfo.is_directory) {
+    const { zipSync, strToU8 } = await import("fflate");
+
+    // Get all files recursively in this folder
+    const allFiles = await db`
+      WITH RECURSIVE folder_tree AS (
+        SELECT id, name, path, mime_type, size, is_directory, parent_id FROM files WHERE parent_id = ${fileId}
+        UNION ALL
+        SELECT f.id, f.name, f.path, f.mime_type, f.size, f.is_directory, f.parent_id
+        FROM files f JOIN folder_tree ft ON f.parent_id = ft.id
+      )
+      SELECT path, is_directory FROM folder_tree WHERE is_directory = false
+    `;
+
+    // Build zip data
+    const zipData: Record<string, Uint8Array> = {};
+    const basePath = fileInfo.path;
+
+    for (const file of allFiles) {
+      const content = storageReadFile(user.sub, file.path);
+      if (content) {
+        // Make path relative to the folder
+        const relativePath = file.path.startsWith(basePath + '/')
+          ? file.path.slice(basePath.length + 1)
+          : file.path;
+        zipData[relativePath] = new Uint8Array(content);
+      }
+    }
+
+    const zipped = zipSync(zipData);
+
+    return new Response(zipped, {
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${fileInfo.name}.zip"`,
+      },
+    });
+  }
+
+  // Regular file download
+  const content = storageReadFile(fileInfo.user_id || user.sub, fileInfo.path);
 
   if (!content) {
     return c.json({ error: "File not found on disk" }, 404);

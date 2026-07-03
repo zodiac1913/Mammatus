@@ -18,7 +18,7 @@ None of this plays nice when you want to embed it inside another app on a single
 ## Our Architecture
 
 ```
-Browser → :3000 (Bun app) → serves static OO files from disk
+Browser → :9930 (Bun app) → serves static OO files from disk
                            → proxies /cache, /doc WebSocket to :8000 (docservice)
                            → also exposes :8000 directly for Editor.bin cache URLs
        → :80 (Bun app)    → catches any requests OO generates to localhost:80
@@ -55,7 +55,7 @@ config['services']['CoAuthoring']['token']['enable'] = {
 Then restart docservice via `supervisorctl restart ds:docservice`.
 
 ### 5. Set siteUrl
-Tell OnlyOffice its public URL is `http://localhost:3000/` so it generates correct URLs:
+Tell OnlyOffice its public URL is `http://localhost:9930/` so it generates correct URLs:
 
 ```python
 config['services']['CoAuthoring']['server']['siteUrl'] = 'http://localhost:3000/'
@@ -123,7 +123,7 @@ OnlyOffice's entrypoint overwrites it on every start, so any changes must happen
 
 | Port | Service | Exposed? |
 |------|---------|----------|
-| 3000 | Bun (main app) | Yes - primary |
+| 9930 | Bun (main app) | Yes - primary |
 | 8000 | OnlyOffice docservice | Yes - needed for Editor.bin URLs |
 | 80   | Bun (secondary listener) | No - internal only |
 | 5432 | PostgreSQL | No - internal only |
