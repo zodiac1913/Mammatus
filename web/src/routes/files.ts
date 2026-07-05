@@ -9,6 +9,7 @@ import {
   storageDeleteDir,
   storageExists,
 } from "../storage/ffi";
+import { logAudit } from "../utils/audit";
 
 export const filesRoutes = new Hono();
 
@@ -445,9 +446,12 @@ filesRoutes.delete("/:id", async (c) => {
       `;
     }
 
-    // Delete children from files
+    // Delete children from files table
     if (allChildren.length > 0) {
       const childIds = allChildren.map((c: any) => c.id);
+      await db`DELETE FROM wopi_tokens WHERE file_id = ANY(${childIds})`;
+      await db`DELETE FROM file_shares WHERE file_id = ANY(${childIds})`;
+      await db`DELETE FROM favorites WHERE file_id = ANY(${childIds})`;
       await db`DELETE FROM files WHERE id = ANY(${childIds})`;
     }
   }
@@ -459,8 +463,15 @@ filesRoutes.delete("/:id", async (c) => {
     ON CONFLICT (id) DO NOTHING
   `;
 
+  // Clean up references before removing from files
+  await db`DELETE FROM wopi_tokens WHERE file_id = ${fileId}`;
+  await db`DELETE FROM file_shares WHERE file_id = ${fileId}`;
+  await db`DELETE FROM favorites WHERE file_id = ${fileId}`;
+
   // Remove from files table
   await db`DELETE FROM files WHERE id = ${fileId}`;
+
+  await logAudit(user.sub, 'delete', fileInfo.name, fileInfo.path);
 
   return c.json({ success: true });
 });
@@ -476,10 +487,12 @@ filesRoutes.patch("/:id", async (c) => {
 
   if (updates.name) {
     await db`UPDATE files SET name = ${updates.name}, updated_at = now() WHERE id = ${fileId}`;
+    await logAudit(user.sub, 'rename', updates.name, null, `from: ${files[0].name}`);
   }
 
   if ('parent_id' in updates) {
     await db`UPDATE files SET parent_id = ${updates.parent_id || null}, updated_at = now() WHERE id = ${fileId}`;
+    await logAudit(user.sub, 'move', files[0].name, null, `to parent: ${updates.parent_id || 'root'}`);
   }
 
   const [updated] = await db`SELECT id, name, path, parent_id, updated_at FROM files WHERE id = ${fileId}`;

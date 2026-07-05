@@ -106,6 +106,10 @@
               <div id="storage-display"><p class="widget-placeholder">Storage info coming soon</p></div>
             </div>
           </section>
+          <section class="widget" aria-label="Calendar" id="calendar-widget-section" style="display:none">
+            <h2>📅 Calendar</h2>
+            <div id="calendar-widget"></div>
+          </section>
           <section class="widget" aria-label="Chat">
             <h2>💬 Chat</h2>
             <div id="chat-widget">
@@ -311,6 +315,9 @@
             <label for="settings-zip">Zip Code (for weather)</label>
             <input type="text" id="settings-zip" placeholder="e.g. 90210" aria-describedby="zip-help">
             <small id="zip-help" style="color:#666">Enter your US zip code for local weather</small>
+            <label for="settings-calendar" style="margin-top:1rem">Google Calendar ID or Embed URL</label>
+            <input type="text" id="settings-calendar" placeholder="e.g. your.email@gmail.com" aria-describedby="cal-help">
+            <small id="cal-help" style="color:#666">Your Google Calendar ID (email) or full embed URL. Calendar must be public.</small>
             <button type="submit">Save</button>
             <button type="button" onclick="closeSettings()">Cancel</button>
           </form>

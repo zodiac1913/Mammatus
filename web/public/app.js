@@ -217,6 +217,7 @@ async function loadDashboard() {
   }
   loadWeather();
   loadStorageInfo();
+  loadCalendar();
   loadChat();
   startChatPolling();
 }
@@ -2271,6 +2272,8 @@ async function loadUserProfile() {
     const data = await api("/api/profile");
     document.getElementById("settings-zip").value =
       data.profile?.zip_code || "";
+    document.getElementById("settings-calendar").value =
+      data.profile?.google_calendar || "";
   } catch (err) {}
 }
 
@@ -2279,13 +2282,46 @@ async function saveUserSettings(e) {
   try {
     await api("/api/profile", {
       method: "PUT",
-      body: { zip_code: document.getElementById("settings-zip").value },
+      body: {
+        zip_code: document.getElementById("settings-zip").value,
+        google_calendar: document.getElementById("settings-calendar").value,
+      },
     });
     closeSettings();
     loadWeather();
+    loadCalendar();
   } catch (err) {
     showNotification("Failed to save: " + err.message, "error");
   }
+}
+
+// ============================================================
+// Calendar
+// ============================================================
+async function loadCalendar() {
+  try {
+    const data = await api("/api/profile");
+    const cal = data.profile?.google_calendar;
+    const section = document.getElementById("calendar-widget-section");
+    const widget = document.getElementById("calendar-widget");
+
+    if (!cal) {
+      section.style.display = "none";
+      return;
+    }
+
+    section.style.display = "";
+
+    // If it's already a full embed URL, use it; otherwise construct from calendar ID
+    let embedUrl;
+    if (cal.startsWith("http")) {
+      embedUrl = cal;
+    } else {
+      embedUrl = `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(cal)}&ctz=America/New_York&mode=AGENDA&showTitle=0&showNav=1&showPrint=0&showTabs=0&showCalendars=0`;
+    }
+
+    widget.innerHTML = `<iframe src="${embedUrl}" style="width:100%;height:300px;border:none;border-radius:8px" frameborder="0"></iframe>`;
+  } catch (err) {}
 }
 
 // ============================================================

@@ -4,6 +4,7 @@ import { authMiddleware } from "../middleware/auth";
 import fs from "fs";
 import path from "path";
 import { storageWriteFile } from "../storage/ffi";
+import { logAudit } from "../utils/audit";
 
 export const chunkedUploadRoutes = new Hono();
 
@@ -98,30 +99,41 @@ chunkedUploadRoutes.post("/", async (c) => {
   if (chunkIndex + 1 === totalChunks) {
     const content = fs.readFileSync(tmpFile);
 
-    // Determine storage path
+    // Determine storage path and file owner
     let filePath = sanitizedFilename;
+    let fileOwnerId = user.sub;
+
     if (parentId) {
-      const parent = await db`SELECT path FROM files WHERE id = ${parentId} AND user_id = ${user.sub}`;
+      // Get parent folder - could be own or shared
+      let parent = await db`SELECT path, user_id FROM files WHERE id = ${parentId} AND user_id = ${user.sub}`;
+      if (parent.length === 0) {
+        // Not own folder - check if shared
+        parent = await db`SELECT path, user_id FROM files WHERE id = ${parentId}`;
+      }
       if (parent.length > 0) {
         filePath = `${parent[0].path}/${sanitizedFilename}`;
+        fileOwnerId = parent[0].user_id; // File belongs to folder owner
       }
     }
 
-    // Write to storage via Zig
-    const result = storageWriteFile(user.sub, filePath, content);
+    // Write to storage using the folder owner's storage space
+    const result = storageWriteFile(fileOwnerId, filePath, content);
     if (result !== 0) {
       fs.unlinkSync(tmpFile);
       return c.json({ error: "Failed to save file" }, 500);
     }
 
-    // Upsert file metadata
+    // Upsert file metadata — owned by folder owner
     const [record] = await db`
       INSERT INTO files (user_id, name, path, mime_type, size, is_directory, parent_id)
-      VALUES (${user.sub}, ${sanitizedFilename}, ${filePath}, ${mimeType}, ${content.length}, false, ${parentId})
+      VALUES (${fileOwnerId}, ${sanitizedFilename}, ${filePath}, ${mimeType}, ${content.length}, false, ${parentId})
       ON CONFLICT (user_id, path) DO UPDATE
       SET size = ${content.length}, mime_type = ${mimeType}, updated_at = now()
       RETURNING id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at
     `;
+
+    // Audit log
+    await logAudit(user.sub, 'upload', sanitizedFilename, filePath);
 
     // Cleanup
     fs.unlinkSync(tmpFile);

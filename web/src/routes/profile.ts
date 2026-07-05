@@ -11,14 +11,14 @@ profileRoutes.get("/", async (c) => {
   const user = c.get("user");
 
   const profiles = await db`
-    SELECT zip_code, avatar_url, timezone, max_upload_bytes, storage_quota_bytes
+    SELECT zip_code, avatar_url, timezone, max_upload_bytes, storage_quota_bytes, google_calendar
     FROM user_profiles
     WHERE user_id = ${user.sub}
   `;
 
   const profile = profiles.length > 0 ? profiles[0] : {
     zip_code: null, avatar_url: null, timezone: null,
-    max_upload_bytes: 1073741824, storage_quota_bytes: 5368709120
+    max_upload_bytes: 1073741824, storage_quota_bytes: 5368709120, google_calendar: null
   };
 
   return c.json({ profile });
@@ -52,7 +52,7 @@ profileRoutes.get("/storage", async (c) => {
 profileRoutes.put("/", async (c) => {
   const user = c.get("user");
   const body = await c.req.json();
-  const { zip_code, avatar_url } = body;
+  const { zip_code, avatar_url, google_calendar } = body;
 
   const profiles = await db`
     SELECT user_id FROM user_profiles WHERE user_id = ${user.sub}
@@ -60,9 +60,9 @@ profileRoutes.put("/", async (c) => {
 
   if (profiles.length === 0) {
     const [profile] = await db`
-      INSERT INTO user_profiles (user_id, zip_code, avatar_url, updated_at)
-      VALUES (${user.sub}, ${zip_code || null}, ${avatar_url || null}, now())
-      RETURNING zip_code, avatar_url, timezone
+      INSERT INTO user_profiles (user_id, zip_code, avatar_url, google_calendar, updated_at)
+      VALUES (${user.sub}, ${zip_code || null}, ${avatar_url || null}, ${google_calendar || null}, now())
+      RETURNING zip_code, avatar_url, timezone, google_calendar
     `;
     return c.json({ profile });
   } else {
@@ -70,9 +70,10 @@ profileRoutes.put("/", async (c) => {
       UPDATE user_profiles
       SET zip_code = COALESCE(${zip_code !== undefined ? zip_code : null}, zip_code),
           avatar_url = COALESCE(${avatar_url !== undefined ? avatar_url : null}, avatar_url),
+          google_calendar = COALESCE(${google_calendar !== undefined ? google_calendar : null}, google_calendar),
           updated_at = now()
       WHERE user_id = ${user.sub}
-      RETURNING zip_code, avatar_url, timezone
+      RETURNING zip_code, avatar_url, timezone, google_calendar
     `;
     return c.json({ profile });
   }

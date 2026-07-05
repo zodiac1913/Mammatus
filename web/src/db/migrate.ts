@@ -86,6 +86,10 @@ export async function runMigrations() {
     ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS storage_quota_bytes BIGINT NOT NULL DEFAULT 5368709120
   `;
 
+  await db`
+    ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS google_calendar TEXT
+  `;
+
   // Chat messages
   await db`
     CREATE TABLE IF NOT EXISTS messages (
@@ -216,6 +220,27 @@ export async function runMigrations() {
   // Remove old trash system if it exists
   await db`DROP TABLE IF EXISTS trash CASCADE`;
   await db`ALTER TABLE files DROP COLUMN IF EXISTS is_trashed`;
+
+  // Audit log
+  await db`
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL,
+      file_path TEXT,
+      file_name TEXT,
+      details TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC)
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id)
+  `;
 
   console.log("Migrations complete.");
 }
