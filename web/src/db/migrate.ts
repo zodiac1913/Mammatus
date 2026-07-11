@@ -242,6 +242,41 @@ export async function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id)
   `;
 
+  // Announcements
+  await db`
+    CREATE TABLE IF NOT EXISTS announcements (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      author_id UUID NOT NULL REFERENCES users(id),
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      target_type TEXT NOT NULL DEFAULT 'all',
+      target_id UUID,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
+  await db`
+    CREATE INDEX IF NOT EXISTS idx_announcements_created ON announcements(created_at DESC)
+  `;
+
+  // Track which users have dismissed/read announcements
+  await db`
+    CREATE TABLE IF NOT EXISTS announcement_reads (
+      announcement_id UUID NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id),
+      read_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (announcement_id, user_id)
+    )
+  `;
+
+  // Create default Announcers group if not exists
+  await db`
+    INSERT INTO groups (name, description, created_by)
+    SELECT 'Announcers', 'Users who can post announcements', (SELECT id FROM users WHERE is_admin = true LIMIT 1)
+    WHERE NOT EXISTS (SELECT 1 FROM groups WHERE name = 'Announcers')
+    AND EXISTS (SELECT 1 FROM users WHERE is_admin = true)
+  `;
+
   console.log("Migrations complete.");
 }
 

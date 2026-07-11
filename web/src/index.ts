@@ -13,6 +13,7 @@ import { publicFilesRoutes } from "./routes/public-files";
 import { chunkedUploadRoutes } from "./routes/chunked-upload";
 import { syncRoutes } from "./routes/sync";
 import { groupsRoutes } from "./routes/groups";
+import { announcementsRoutes } from "./routes/announcements";
 import { db } from "./db/client";
 import { runMigrations } from "./db/migrate";
 import { storageInit } from "./storage/ffi";
@@ -93,6 +94,7 @@ app.route("/api/public", publicFilesRoutes);
 app.route("/api/upload", chunkedUploadRoutes);
 app.route("/api/sync", syncRoutes);
 app.route("/api/groups", groupsRoutes);
+app.route("/api/announcements", announcementsRoutes);
 
 // Health check
 app.get("/health", (c) => c.json({ status: "ok" }));

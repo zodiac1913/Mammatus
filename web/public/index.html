@@ -94,6 +94,10 @@
       <!-- Dashboard Page -->
       <div id="page-dashboard" class="page" role="main" aria-label="Dashboard">
         <div class="dashboard">
+          <section class="widget" aria-label="Announcements" id="announcements-widget">
+            <h2>📢 Announcements <button id="new-announcement-btn" onclick="showAnnouncementForm()" style="font-size:0.75rem;padding:0.2rem 0.5rem;margin-left:0.5rem;display:none">+ New</button></h2>
+            <div id="announcements-list"></div>
+          </section>
           <section class="widget" aria-label="Recent files">
             <h2>📄 Recent Files</h2>
             <div id="recent-files" role="list"></div>

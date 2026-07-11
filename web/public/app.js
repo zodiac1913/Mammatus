@@ -218,6 +218,7 @@ async function loadDashboard() {
   loadWeather();
   loadStorageInfo();
   loadCalendar();
+  loadAnnouncements();
   loadChat();
   startChatPolling();
 }
@@ -2322,6 +2323,106 @@ async function loadCalendar() {
 
     widget.innerHTML = `<iframe src="${embedUrl}" style="width:100%;height:300px;border:none;border-radius:8px" frameborder="0"></iframe>`;
   } catch (err) {}
+}
+
+// ============================================================
+// Announcements
+// ============================================================
+async function loadAnnouncements() {
+  try {
+    const data = await api('/api/announcements');
+    const list = document.getElementById('announcements-list');
+
+    // Show "New" button for admins/announcers
+    const canPost = currentUser?.is_admin; // We'll also check group membership
+    document.getElementById('new-announcement-btn').style.display = canPost ? '' : 'none';
+
+    if (!data.announcements || data.announcements.length === 0) {
+      list.innerHTML = '<p class="widget-placeholder">No announcements</p>';
+      return;
+    }
+
+    list.innerHTML = data.announcements.map(a => `
+      <div style="padding:0.75rem;margin-bottom:0.5rem;background:${a.is_read ? 'transparent' : 'rgba(74,158,255,0.05)'};border:1px solid ${a.is_read ? '#2a2a2a' : '#4a9eff33'};border-radius:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>${a.title}</strong>
+          ${!a.is_read ? `<button onclick="markAnnouncementRead('${a.id}')" style="font-size:0.7rem;padding:0.2rem 0.4rem;background:#333">Dismiss</button>` : ''}
+        </div>
+        <p style="margin:0.3rem 0;font-size:0.85rem;color:#ccc">${a.content}</p>
+        <small style="color:#666">${a.author} · ${timeAgo(a.created_at)}</small>
+      </div>
+    `).join('');
+
+    // Show popup for unread
+    const unread = data.announcements.filter(a => !a.is_read);
+    if (unread.length > 0 && !sessionStorage.getItem('announcements_shown')) {
+      sessionStorage.setItem('announcements_shown', 'true');
+      unread.forEach(a => {
+        showNotification(`📢 ${a.title}: ${a.content.substring(0, 100)}`, 'info');
+      });
+    }
+  } catch (err) {}
+}
+
+async function markAnnouncementRead(id) {
+  try {
+    await api(`/api/announcements/${id}/read`, { method: 'POST' });
+    loadAnnouncements();
+  } catch (err) {}
+}
+
+function showAnnouncementForm() {
+  const html = `
+    <div class="modal-overlay" id="announcement-modal" onclick="if(event.target===this)this.remove()">
+      <div class="modal-box">
+        <h2>📢 New Announcement</h2>
+        <form onsubmit="postAnnouncement(event)">
+          <label for="ann-title">Title</label>
+          <input type="text" id="ann-title" required placeholder="Announcement title">
+          <label for="ann-content">Message</label>
+          <textarea id="ann-content" required placeholder="Write your announcement..." style="width:100%;min-height:80px;padding:0.5rem;background:#0f0f0f;color:#e0e0e0;border:1px solid #333;border-radius:6px;resize:vertical"></textarea>
+          <label for="ann-target">Send to</label>
+          <select id="ann-target" style="width:100%;padding:0.5rem;background:#0f0f0f;color:#e0e0e0;border:1px solid #333;border-radius:6px" onchange="toggleAnnTarget()">
+            <option value="all">Everyone</option>
+            <option value="group">Specific Group</option>
+            <option value="user">Specific User</option>
+          </select>
+          <input type="text" id="ann-target-name" placeholder="Group or username" style="display:none;margin-top:0.5rem">
+          <div style="display:flex;gap:0.5rem;margin-top:1rem">
+            <button type="submit">Post</button>
+            <button type="button" onclick="document.getElementById('announcement-modal').remove()" style="background:#333">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  document.body.insertAdjacentHTML('beforeend', html);
+}
+
+function toggleAnnTarget() {
+  const target = document.getElementById('ann-target').value;
+  document.getElementById('ann-target-name').style.display = target === 'all' ? 'none' : '';
+  document.getElementById('ann-target-name').placeholder = target === 'group' ? 'Group name' : 'Username';
+}
+
+async function postAnnouncement(e) {
+  e.preventDefault();
+  try {
+    await api('/api/announcements', {
+      method: 'POST',
+      body: {
+        title: document.getElementById('ann-title').value,
+        content: document.getElementById('ann-content').value,
+        target_type: document.getElementById('ann-target').value,
+        target_name: document.getElementById('ann-target-name').value || null,
+      },
+    });
+    document.getElementById('announcement-modal').remove();
+    showNotification('Announcement posted', 'success');
+    loadAnnouncements();
+  } catch (err) {
+    showNotification('Failed: ' + err.message, 'error');
+  }
 }
 
 // ============================================================
