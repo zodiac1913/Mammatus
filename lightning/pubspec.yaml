@@ -17,6 +17,10 @@ dependencies:
   crypto: ^3.0.3
   path: ^1.9.0
   permission_handler: ^11.3.0
+  file_picker: ^8.0.0
+  tray_manager: ^0.2.2
+  window_manager: ^0.4.3
+  launch_at_startup: ^0.3.1
 
 dev_dependencies:
   flutter_test:
@@ -25,3 +29,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icon/lightning.png

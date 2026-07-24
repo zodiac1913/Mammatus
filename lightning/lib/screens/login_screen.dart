@@ -11,7 +11,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _serverController = TextEditingController(text: 'https://');
+  final _serverController = TextEditingController(text: 'https://mama.dirtsailor.org');
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _loading = false;
