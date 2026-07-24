@@ -175,7 +175,8 @@ class SyncService {
         if (localFile == null) {
           // Exists on server but not locally — download
           try {
-            await _downloadFile(serverPath);
+            final serverModified = DateTime.parse(serverFile['updated_at']);
+            await _downloadFile(serverPath, serverModified);
             downloaded++;
             onLog?.call('\u2193 $serverPath');
           } catch (e) {
@@ -188,7 +189,7 @@ class SyncService {
             localFile.modified.add(const Duration(seconds: 2)),
           )) {
             try {
-              await _downloadFile(serverPath);
+              await _downloadFile(serverPath, serverModified);
               downloaded++;
               onLog?.call('\u2193 $serverPath (updated)');
             } catch (e) {
@@ -274,7 +275,7 @@ class SyncService {
   }
 
   /// Download a file from server, with optional local compression
-  Future<void> _downloadFile(String relativePath) async {
+  Future<void> _downloadFile(String relativePath, DateTime serverModified) async {
     final server = await _serverUrl();
     final headers = await _headers();
 
@@ -305,14 +306,23 @@ class SyncService {
     final dir = Directory(p.dirname(localPath));
     if (!dir.existsSync()) dir.createSync(recursive: true);
 
+    final file = File(localPath);
+
     // If compressed locally, save with .lz extension marker
     if (config.shouldCompressLocally(relativePath) &&
         !CompressionService.isAlreadyCompressed(relativePath)) {
-      // Save compressed version alongside a marker
-      File(localPath).writeAsBytesSync(fileBytes);
+      file.writeAsBytesSync(fileBytes);
       File('$localPath.lightning-compressed').writeAsStringSync('true');
     } else {
-      File(localPath).writeAsBytesSync(fileBytes);
+      file.writeAsBytesSync(fileBytes);
+    }
+
+    // Set the file's last-modified time to match the server's timestamp
+    // so the next sync won't see it as "newer" and re-upload/re-download
+    try {
+      await file.setLastModified(serverModified);
+    } catch (_) {
+      // Some filesystems may not support this — not fatal
     }
   }
 
