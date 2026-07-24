@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <!-- Background Gradient: Stormy Dusk to Desert Orange -->
+    <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f071e"/>
+      <stop offset="35%" stop-color="#240c38"/>
+      <stop offset="70%" stop-color="#5c1945"/>
+      <stop offset="100%" stop-color="#d95d39"/>
+    </linearGradient>
+
+    <!-- Mammatus Cloud Gradient -->
+    <linearGradient id="cloudGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#180e26"/>
+      <stop offset="60%" stop-color="#3d1536"/>
+      <stop offset="100%" stop-color="#73234a"/>
+    </linearGradient>
+
+    <!-- Desert Dune Gradients -->
+    <linearGradient id="duneBack" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3b1223"/>
+      <stop offset="100%" stop-color="#14050c"/>
+    </linearGradient>
+
+    <linearGradient id="duneFront" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#210813"/>
+      <stop offset="100%" stop-color="#080105"/>
+    </linearGradient>
+
+    <!-- Intense Lightning Glow Filter -->
+    <filter id="lightningGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur1"/>
+      <feGaussianBlur stdDeviation="3" result="blur2"/>
+      <feMerge>
+        <feMergeNode in="blur1"/>
+        <feMergeNode in="blur2"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- App Icon Base (Squircle) -->
+  <rect width="512" height="512" rx="112" fill="url(#skyGrad)"/>
+
+  <!-- Mammatus Cloud Pouches (Top Structure) -->
+  <g fill="url(#cloudGrad)">
+    <path d="M 0,0 L 512,0 L 512,120 Q 460,165 400,135 Q 340,185 270,145 Q 210,195 140,145 Q 70,180 0,125 Z"/>
+    
+    <!-- Bulbous Pouch Clusters -->
+    <circle cx="70" cy="125" r="50"/>
+    <circle cx="150" cy="145" r="55"/>
+    <circle cx="240" cy="135" r="50"/>
+    <circle cx="330" cy="150" r="58"/>
+    <circle cx="420" cy="130" r="52"/>
+    <circle cx="480" cy="110" r="40"/>
+    
+    <!-- Hanging Under-pouches -->
+    <circle cx="110" cy="165" r="35" opacity="0.95"/>
+    <circle cx="195" cy="175" r="42" opacity="0.95"/>
+    <circle cx="285" cy="165" r="38" opacity="0.95"/>
+    <circle cx="380" cy="170" r="40" opacity="0.95"/>
+  </g>
+
+  <!-- CONTIGUOUS CLOUD-TO-GROUND LIGHTNING STRIKES -->
+  <g filter="url(#lightningGlow)">
+    
+    <!-- Secondary Background Strike (Right side: Cloud 360,165 -> Ground 375,430) -->
+    <!-- Outer Glow -->
+    <path d="M 360,165 L 348,220 L 372,260 L 355,320 L 380,370 L 368,400 L 375,430"
+          fill="none" stroke="#e0aaff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
+    <!-- White Core -->
+    <path d="M 360,165 L 348,220 L 372,260 L 355,320 L 380,370 L 368,400 L 375,430"
+          fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Secondary Branch -->
+    <path d="M 372,260 L 395,295 L 390,325" fill="none" stroke="#c77dff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.6"/>
+
+    <!-- Primary Foreground Strike (Left-Center: Cloud 195,165 -> Ground 225,445) -->
+    <!-- 1. Wide Cyan Outer Aura -->
+    <path d="M 195,165 L 215,225 L 185,275 L 235,340 L 210,385 L 230,420 L 225,445"
+          fill="none" stroke="#70d6ff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"/>
+    <!-- 2. Intense Mid-Glow -->
+    <path d="M 195,165 L 215,225 L 185,275 L 235,340 L 210,385 L 230,420 L 225,445"
+          fill="none" stroke="#b9f2ff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+    <!-- 3. Hot White Core -->
+    <path d="M 195,165 L 215,225 L 185,275 L 235,340 L 210,385 L 230,420 L 225,445"
+          fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Downward Offshoot Branches -->
+    <path d="M 215,225 L 245,260 L 240,285" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+    <path d="M 185,275 L 165,310 L 172,335" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
+    <path d="M 210,385 L 195,410 L 198,425" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
+
+    <!-- Ground Strike Flare (Dune Contact) -->
+    <circle cx="225" cy="445" r="8" fill="#ffffff" opacity="0.95"/>
+    <circle cx="225" cy="445" r="22" fill="#70d6ff" opacity="0.45"/>
+  </g>
+
+  <!-- Desert Dunes Base -->
+  <path d="M 0,425 Q 160,380 310,435 Q 430,470 512,420 L 512,512 L 0,512 Z" fill="url(#duneBack)"/>
+  <path d="M 0,465 Q 180,420 370,485 Q 450,500 512,475 L 512,512 L 0,512 Z" fill="url(#duneFront)"/>
+
+  <!-- Dune Highlight Light from Impact Strike -->
+  <path d="M 0,425 Q 160,380 310,435 Q 430,470 512,420" fill="none" stroke="#f7a072" stroke-width="2" opacity="0.4"/>
+  <path d="M 170,410 Q 225,430 280,425" fill="none" stroke="#70d6ff" stroke-width="2.5" opacity="0.85"/>
+</svg>

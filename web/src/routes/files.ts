@@ -23,14 +23,44 @@ filesRoutes.get("/", async (c) => {
   const recent = c.req.query("recent");
   const foldersOnly = c.req.query("folders_only");
 
-  // Folders only mode: return all user's directories for move/copy picker
+  // Folders only mode: return user's own + shared editable directories for move/copy picker
   if (foldersOnly) {
-    const files = await db`
+    const ownFolders = await db`
       SELECT DISTINCT id, name, path, is_directory, parent_id FROM files
       WHERE user_id = ${user.sub} AND is_directory = true
       ORDER BY path ASC
     `;
-    return c.json({ files });
+
+    const sharedFolders = await db`
+      WITH RECURSIVE shared_trees AS (
+        SELECT f.id, f.name, f.path, f.is_directory, f.parent_id
+        FROM files f
+        JOIN file_shares fs ON fs.file_id = f.id
+        WHERE (fs.shared_with_id = ${user.sub}
+          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub}))
+          AND fs.permission = 'edit'
+          AND (fs.expires_at IS NULL OR fs.expires_at > now())
+          AND f.is_directory = true
+        UNION ALL
+        SELECT f2.id, f2.name, f2.path, f2.is_directory, f2.parent_id
+        FROM files f2
+        JOIN shared_trees st ON f2.parent_id = st.id
+        WHERE f2.is_directory = true
+      )
+      SELECT DISTINCT id, name, path, is_directory, parent_id FROM shared_trees
+      ORDER BY path ASC
+    `;
+
+    const allFolders = [...ownFolders, ...sharedFolders];
+    // Deduplicate
+    const seen = new Set();
+    const unique = allFolders.filter(f => {
+      if (seen.has(f.id)) return false;
+      seen.add(f.id);
+      return true;
+    });
+
+    return c.json({ files: unique });
   }
 
   // Recent files mode: return last 10 modified files across all directories
@@ -415,13 +445,37 @@ filesRoutes.delete("/:id", async (c) => {
   const user = c.get("user");
   const fileId = c.req.param("id");
 
-  const files = await db`
+  // Check own file first
+  let files = await db`
     SELECT id, name, path, mime_type, size, is_directory, parent_id FROM files
     WHERE id = ${fileId} AND user_id = ${user.sub}
   `;
 
+  // If not own file, check edit share access
   if (files.length === 0) {
-    return c.json({ error: "Not found" }, 404);
+    files = await db`
+      SELECT f.id, f.name, f.path, f.mime_type, f.size, f.is_directory, f.parent_id FROM files f
+      WHERE f.id = ${fileId}
+      AND EXISTS (
+        WITH RECURSIVE parent_chain AS (
+          SELECT id, parent_id FROM files WHERE id = ${fileId}
+          UNION ALL
+          SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
+        )
+        SELECT 1 FROM file_shares fs
+        JOIN parent_chain pc ON fs.file_id = pc.id
+        WHERE (
+          fs.shared_with_id = ${user.sub}
+          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+        )
+        AND fs.permission = 'edit'
+        AND (fs.expires_at IS NULL OR fs.expires_at > now())
+      )
+    `;
+  }
+
+  if (files.length === 0) {
+    return c.json({ error: "Not found or no permission" }, 404);
   }
 
   const fileInfo = files[0];
@@ -482,7 +536,32 @@ filesRoutes.patch("/:id", async (c) => {
   const fileId = c.req.param("id");
   const updates = await c.req.json();
 
-  const files = await db`SELECT id, name, path FROM files WHERE id = ${fileId} AND user_id = ${user.sub}`;
+  // Check own file first
+  let files = await db`SELECT id, name, path FROM files WHERE id = ${fileId} AND user_id = ${user.sub}`;
+
+  // If not own file, check edit share access
+  if (files.length === 0) {
+    files = await db`
+      SELECT f.id, f.name, f.path FROM files f
+      WHERE f.id = ${fileId}
+      AND EXISTS (
+        WITH RECURSIVE parent_chain AS (
+          SELECT id, parent_id FROM files WHERE id = ${fileId}
+          UNION ALL
+          SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
+        )
+        SELECT 1 FROM file_shares fs
+        JOIN parent_chain pc ON fs.file_id = pc.id
+        WHERE (
+          fs.shared_with_id = ${user.sub}
+          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
+        )
+        AND fs.permission = 'edit'
+        AND (fs.expires_at IS NULL OR fs.expires_at > now())
+      )
+    `;
+  }
+
   if (files.length === 0) return c.json({ error: "Not found" }, 404);
 
   if (updates.name) {

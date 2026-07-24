@@ -3,6 +3,7 @@ web/node_modules/
 storage/zig-out/
 storage/zig-cache/
 storage/.zig-cache/
+data_backup/
 web/lib/
 web/dist/
 data/
