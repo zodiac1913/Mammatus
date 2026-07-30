@@ -3,7 +3,7 @@ import { db } from "../db/client";
 import { authMiddleware } from "../middleware/auth";
 import fs from "fs";
 import path from "path";
-import { storageWriteFile } from "../storage/ffi";
+import { storageWriteFile, storageMkdir } from "../storage/ffi";
 import { logAudit } from "../utils/audit";
 
 export const chunkedUploadRoutes = new Hono();
@@ -13,6 +13,48 @@ chunkedUploadRoutes.use("*", authMiddleware);
 const UPLOAD_TMP = "/tmp/mammatus-uploads";
 fs.mkdirSync(UPLOAD_TMP, { recursive: true });
 
+/**
+ * Given a relative path like "Documents/subfolder/file.txt", ensure all
+ * intermediate directories exist in both the DB and filesystem, returning
+ * the parent folder's UUID for the final file.
+ */
+async function resolveOrCreateParents(userId: string, relativePath: string): Promise<string | null> {
+  const parts = relativePath.split("/");
+  if (parts.length <= 1) return null; // No parent folders needed
+
+  const folderParts = parts.slice(0, -1); // Everything except the filename
+  let parentId: string | null = null;
+  let pathSoFar = "";
+
+  for (const folderName of folderParts) {
+    pathSoFar += (pathSoFar ? "/" : "") + folderName;
+
+    // Check if this folder already exists in the DB
+    const existing = await db`
+      SELECT id FROM files
+      WHERE user_id = ${userId} AND path = ${pathSoFar} AND is_directory = true
+    `;
+
+    if (existing.length > 0) {
+      parentId = existing[0].id;
+    } else {
+      // Create on filesystem
+      storageMkdir(userId, pathSoFar);
+
+      // Create metadata record
+      const [dir] = await db`
+        INSERT INTO files (user_id, name, path, is_directory, parent_id)
+        VALUES (${userId}, ${folderName}, ${pathSoFar}, true, ${parentId})
+        ON CONFLICT (user_id, path) DO UPDATE SET updated_at = now()
+        RETURNING id
+      `;
+      parentId = dir.id;
+    }
+  }
+
+  return parentId;
+}
+
 // Single endpoint — receives chunks via headers
 chunkedUploadRoutes.post("/", async (c) => {
   const user = c.get("user");
@@ -20,6 +62,7 @@ chunkedUploadRoutes.post("/", async (c) => {
   const chunkIndex = Number(c.req.header("x-chunk-index"));
   const totalChunks = Number(c.req.header("x-total-chunks"));
   const parentId = c.req.header("x-parent-id") || null;
+  const relativePath = c.req.header("x-relative-path") || null;
   const mimeType = c.req.header("x-mime-type") || "application/octet-stream";
   const totalSize = Number(c.req.header("x-total-size") || 0);
 
@@ -102,9 +145,10 @@ chunkedUploadRoutes.post("/", async (c) => {
     // Determine storage path and file owner
     let filePath = sanitizedFilename;
     let fileOwnerId = user.sub;
+    let resolvedParentId: string | null = parentId;
 
     if (parentId) {
-      // Get parent folder - could be own or shared
+      // Explicit parent_id provided (web UI uploads)
       let parent = await db`SELECT path, user_id FROM files WHERE id = ${parentId} AND user_id = ${user.sub}`;
       if (parent.length === 0) {
         // Not own folder - check if shared
@@ -113,6 +157,19 @@ chunkedUploadRoutes.post("/", async (c) => {
       if (parent.length > 0) {
         filePath = `${parent[0].path}/${sanitizedFilename}`;
         fileOwnerId = parent[0].user_id; // File belongs to folder owner
+      }
+    } else if (relativePath && relativePath.includes("/")) {
+      // Lightning sync: x-relative-path header provides full path like "Documents/sub/file.txt"
+      // Sanitize each segment of the path
+      const pathParts = relativePath.split("/").map(seg =>
+        seg.replace(/[<>:"|?*]/g, '').replace(/[''`]/g, '').replace(/\s+/g, ' ').trim()
+      ).filter(seg => seg.length > 0);
+
+      if (pathParts.length > 1) {
+        // Resolve/create parent folders and get the final parent_id
+        const sanitizedRelPath = pathParts.join("/");
+        resolvedParentId = await resolveOrCreateParents(user.sub, sanitizedRelPath);
+        filePath = sanitizedRelPath;
       }
     }
 
@@ -126,7 +183,7 @@ chunkedUploadRoutes.post("/", async (c) => {
     // Upsert file metadata — owned by folder owner
     const [record] = await db`
       INSERT INTO files (user_id, name, path, mime_type, size, is_directory, parent_id)
-      VALUES (${fileOwnerId}, ${sanitizedFilename}, ${filePath}, ${mimeType}, ${content.length}, false, ${parentId})
+      VALUES (${fileOwnerId}, ${sanitizedFilename}, ${filePath}, ${mimeType}, ${content.length}, false, ${resolvedParentId})
       ON CONFLICT (user_id, path) DO UPDATE
       SET size = ${content.length}, mime_type = ${mimeType}, updated_at = now()
       RETURNING id, name, path, mime_type, size, is_directory, parent_id, created_at, updated_at

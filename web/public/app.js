@@ -2632,8 +2632,8 @@ function showLightningDownload() {
               <i class="bi bi-ubuntu"></i><span>Linux</span>${isLinux ? '<span style="font-size:0.7rem;background:#27ae60;padding:0.1rem 0.4rem;border-radius:4px;margin-left:0.5rem">Detected</span>' : ''}
             </div>
             <div style="display:flex;gap:0.5rem;justify-content:center;margin-top:0.25rem">
-              <a href="/lightning-linux.tar.gz" download style="color:#4a9eff;text-decoration:none;font-size:0.85rem;padding:0.3rem 0.6rem;border:1px solid #4a9eff;border-radius:6px;" onclick="setTimeout(()=>document.getElementById('lightning-modal').remove(),500)">📦 tar.gz</a>
-              <a href="/lightning-linux-install.sh" download style="color:#27ae60;text-decoration:none;font-size:0.85rem;padding:0.3rem 0.6rem;border:1px solid #27ae60;border-radius:6px;" onclick="setTimeout(()=>document.getElementById('lightning-modal').remove(),500)">🚀 install.sh</a>
+              <a href="/lightning-linux.tar.gz" download style="color:#4a9eff;text-decoration:none;font-size:0.85rem;padding:0.3rem 0.6rem;border:1px solid #4a9eff;border-radius:6px;">📦 tar.gz</a>
+              <a href="/lightning-linux-install.sh" download style="color:#27ae60;text-decoration:none;font-size:0.85rem;padding:0.3rem 0.6rem;border:1px solid #27ae60;border-radius:6px;">🚀 install.sh</a>
             </div>
           </div>
         </div>

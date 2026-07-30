@@ -143,8 +143,21 @@ class SyncService {
             errors.add('Upload failed: ${entry.key} - $e');
           }
         } else {
-          // Both exist — check if local is newer
+          // Both exist — check if local is actually newer AND different
           final serverModified = DateTime.parse(serverFile['updated_at']);
+          final serverSize = serverFile['size'] is int
+              ? serverFile['size'] as int
+              : int.tryParse(serverFile['size'].toString()) ?? -1;
+
+          // Skip if size matches and local isn't meaningfully newer
+          if (entry.value.size == serverSize &&
+              !entry.value.modified.isAfter(
+                serverModified.add(const Duration(seconds: 5)),
+              )) {
+            continue; // File hasn't changed, skip upload
+          }
+
+          // Local is newer or different size — upload
           if (entry.value.modified.isAfter(
             serverModified.add(const Duration(seconds: 2)),
           )) {
@@ -172,6 +185,10 @@ class SyncService {
         }
 
         final localFile = localFiles[serverPath];
+        final serverSize = serverFile['size'] is int
+            ? serverFile['size'] as int
+            : int.tryParse(serverFile['size'].toString()) ?? -1;
+
         if (localFile == null) {
           // Exists on server but not locally — download
           try {
@@ -183,11 +200,25 @@ class SyncService {
             errors.add('Download failed: $serverPath - $e');
           }
         } else {
-          // Both exist — check if server is newer
+          // Both exist — only download if server version is actually different
           final serverModified = DateTime.parse(serverFile['updated_at']);
-          if (serverModified.isAfter(
-            localFile.modified.add(const Duration(seconds: 2)),
-          )) {
+
+          // Skip if size matches and server isn't meaningfully newer
+          // This prevents re-downloading when setLastModified failed
+          if (localFile.size == serverSize) {
+            // Same size — only re-download if server is significantly newer (>5s)
+            if (!serverModified.isAfter(
+              localFile.modified.add(const Duration(seconds: 5)),
+            )) {
+              continue; // File hasn't changed, skip
+            }
+          }
+
+          // Different size OR server is newer — download
+          if (serverSize != localFile.size ||
+              serverModified.isAfter(
+                localFile.modified.add(const Duration(seconds: 2)),
+              )) {
             try {
               await _downloadFile(serverPath, serverModified);
               downloaded++;
@@ -242,9 +273,8 @@ class SyncService {
     const chunkSize = 10 * 1024 * 1024; // 10MB
     final totalChunks = (fileSize / chunkSize).ceil();
 
-    final fileName = compressed
-        ? '${p.basename(relativePath)}.lz'
-        : p.basename(relativePath);
+    // Use forward slashes for the relative path (server expects Unix paths)
+    final normalizedPath = relativePath.replaceAll('\\', '/');
 
     for (int i = 0; i < totalChunks; i++) {
       final start = i * chunkSize;
@@ -255,10 +285,11 @@ class SyncService {
         Uri.parse('$server/api/upload'),
         headers: {
           'Authorization': 'Bearer $token',
-          'x-file-name': p.basename(relativePath), // Always use real name
+          'x-file-name': p.basename(relativePath),
           'x-chunk-index': '$i',
           'x-total-chunks': '$totalChunks',
           'x-parent-id': '',
+          'x-relative-path': normalizedPath,
           'x-mime-type': compressed
               ? 'application/x-compressed'
               : 'application/octet-stream',

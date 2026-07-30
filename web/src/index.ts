@@ -96,6 +96,63 @@ app.route("/api/sync", syncRoutes);
 app.route("/api/groups", groupsRoutes);
 app.route("/api/announcements", announcementsRoutes);
 
+// Lightning download routes (explicit, bypasses catch-all)
+app.get("/lightning-linux.tar.gz", async (c) => {
+  const file = Bun.file(`${import.meta.dir}/../public/lightning-linux.tar.gz`);
+  if (await file.exists()) {
+    return new Response(file, {
+      headers: {
+        "Content-Type": "application/gzip",
+        "Content-Disposition": 'attachment; filename="lightning-linux.tar.gz"',
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+      },
+    });
+  }
+  return c.json({ error: "File not available yet" }, 404);
+});
+
+app.get("/lightning-linux-install.sh", async (c) => {
+  const file = Bun.file(`${import.meta.dir}/../public/lightning-linux-install.sh`);
+  if (await file.exists()) {
+    return new Response(file, {
+      headers: {
+        "Content-Type": "application/x-sh",
+        "Content-Disposition": 'attachment; filename="lightning-linux-install.sh"',
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+      },
+    });
+  }
+  return c.json({ error: "File not available yet" }, 404);
+});
+
+app.get("/lightning-windows.zip", async (c) => {
+  const file = Bun.file(`${import.meta.dir}/../public/lightning-windows.zip`);
+  if (await file.exists()) {
+    return new Response(file, {
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": 'attachment; filename="lightning-windows.zip"',
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+      },
+    });
+  }
+  return c.json({ error: "File not available yet" }, 404);
+});
+
+app.get("/lightning.apk", async (c) => {
+  const file = Bun.file(`${import.meta.dir}/../public/lightning.apk`);
+  if (await file.exists()) {
+    return new Response(file, {
+      headers: {
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Disposition": 'attachment; filename="lightning.apk"',
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+      },
+    });
+  }
+  return c.json({ error: "File not available yet" }, 404);
+});
+
 // Health check
 app.get("/health", (c) => c.json({ status: "ok" }));
 

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import '../services/auth_service.dart';
@@ -32,6 +33,7 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
   bool _autoSync = false;
   bool _minimizeToTray = true;
   bool _watchFiles = true;
+  bool _configExpanded = false;
 
   @override
   void initState() {
@@ -71,14 +73,11 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
   }
 
   Future<void> _initSystemTray() async {
-    // tray_manager needs an absolute path to the icon file
     String iconPath;
     if (Platform.isWindows) {
-      // On Windows, resolve relative to the executable's directory
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       iconPath = '$exeDir\\data\\flutter_assets\\assets\\icon\\lightning.png';
     } else {
-      // On Linux, resolve relative to executable's directory
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       iconPath = '$exeDir/data/flutter_assets/assets/icon/lightning.png';
     }
@@ -147,6 +146,8 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
       _autoSync = autoSync;
       _minimizeToTray = minimizeToTray;
       _watchFiles = watchFiles;
+      // Auto-collapse config if folder is already set
+      _configExpanded = folder == null;
     });
 
     if (folder != null) {
@@ -160,7 +161,6 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
       _startAutoSync();
     }
 
-    // On desktop, prevent default close to allow minimize-to-tray
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       await windowManager.setPreventClose(true);
     }
@@ -194,29 +194,43 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
   Future<void> _chooseSyncFolder() async {
     String? syncDir;
 
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      // Desktop: use native file picker dialog
+    if (Platform.isAndroid) {
+      // Android: default to Documents/Mammatus in shared storage
+      final status = await Permission.manageExternalStorage.request();
+      if (!status.isGranted) {
+        final fallback = await Permission.storage.request();
+        if (!fallback.isGranted) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Storage permission required')),
+            );
+          }
+          return;
+        }
+      }
+      syncDir = '/storage/emulated/0/Documents/Mammatus';
+    } else if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      // Desktop: use native folder picker
       final result = await FilePicker.platform.getDirectoryPath(
         dialogTitle: 'Choose Sync Folder',
       );
-      if (result == null) return; // User cancelled
+      if (result == null) return;
       syncDir = result;
     } else {
-      // Mobile: use app documents directory
-      final dir = await getApplicationDocumentsDirectory();
-      syncDir = '${dir.path}/MammatusSync';
+      syncDir = '/storage/emulated/0/Documents/Mammatus';
     }
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('sync_folder', syncDir);
 
-    // Create directory if it doesn't exist
     await Directory(syncDir).create(recursive: true);
 
-    setState(() => _syncFolder = syncDir);
+    setState(() {
+      _syncFolder = syncDir;
+      _configExpanded = false;
+    });
     await _sync.setSyncFolder(syncDir);
 
-    // Start watching on desktop
     if (_watchFiles && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       _fileWatcher.watch(syncDir);
     }
@@ -301,69 +315,36 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Connection info
+            // Connection info — always visible, compact
             Card(
               child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.cloud_done, color: Colors.green),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Connected as $_username',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _serverUrl ?? '',
-                      style: TextStyle(
-                        color: Colors.grey.shade500,
-                        fontSize: 12,
+                    const Icon(Icons.cloud_done, color: Colors.green, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Connected as $_username',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          Text(
+                            _serverUrl ?? '',
+                            style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            // Sync folder
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Sync Folder',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    if (_syncFolder != null)
-                      Text(
-                        _syncFolder!,
-                        style: TextStyle(
-                          color: Colors.grey.shade400,
-                          fontSize: 13,
-                        ),
-                      )
-                    else
-                      const Text(
-                        'Not set',
-                        style: TextStyle(color: Colors.orange),
-                      ),
-                    const SizedBox(height: 8),
+                    // Sync button always accessible
                     ElevatedButton.icon(
-                      onPressed: _chooseSyncFolder,
-                      icon: const Icon(Icons.folder),
-                      label: Text(
-                        _syncFolder == null ? 'Choose Folder' : 'Change Folder',
+                      onPressed: _sync.isSyncing || _syncFolder == null ? null : _doSync,
+                      icon: const Icon(Icons.sync, size: 18),
+                      label: const Text('Sync'),
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       ),
                     ),
                   ],
@@ -371,83 +352,132 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
               ),
             ),
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 8),
 
-            // Controls
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Auto-sync every 5 min'),
-                        Switch(value: _autoSync, onChanged: _toggleAutoSync),
-                      ],
+            // Status row
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                children: [
+                  Icon(
+                    _status.startsWith('✓')
+                        ? Icons.check_circle
+                        : _status == 'Syncing...'
+                            ? Icons.sync
+                            : Icons.info_outline,
+                    size: 14,
+                    color: _status.startsWith('✓')
+                        ? Colors.green
+                        : _status == 'Syncing...'
+                            ? Colors.blue
+                            : Colors.grey,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _status,
+                    style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
+                  ),
+                  const Spacer(),
+                  if (_syncFolder != null)
+                    Text(
+                      _syncFolder!,
+                      style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) ...[
-                      const Divider(height: 16),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Minimize to tray on close'),
-                          Switch(value: _minimizeToTray, onChanged: _toggleMinimizeToTray),
-                        ],
-                      ),
-                      const Divider(height: 16),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Sync on file changes'),
-                          Switch(value: _watchFiles, onChanged: _toggleWatchFiles),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    Row(
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 8),
+
+            // Collapsible config section
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: ExpansionTile(
+                initiallyExpanded: _configExpanded,
+                onExpansionChanged: (expanded) {
+                  setState(() => _configExpanded = expanded);
+                },
+                leading: const Icon(Icons.settings, size: 20),
+                title: Text(
+                  _syncFolder == null ? 'Setup — Choose Sync Folder' : 'Sync Settings',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+                subtitle: _syncFolder == null
+                    ? const Text('Configure where to sync files', style: TextStyle(fontSize: 12))
+                    : null,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: _sync.isSyncing ? null : _doSync,
-                            icon: const Icon(Icons.sync),
-                            label: const Text('Sync Now'),
+                        // Sync folder picker
+                        const Text('Sync Folder', style: TextStyle(fontWeight: FontWeight.w500, fontSize: 13)),
+                        const SizedBox(height: 6),
+                        if (_syncFolder != null)
+                          Text(
+                            _syncFolder!,
+                            style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
+                          )
+                        else
+                          const Text('Not set', style: TextStyle(color: Colors.orange, fontSize: 12)),
+                        const SizedBox(height: 8),
+                        ElevatedButton.icon(
+                          onPressed: _chooseSyncFolder,
+                          icon: const Icon(Icons.folder, size: 18),
+                          label: Text(
+                            _syncFolder == null ? 'Choose Folder' : 'Change Folder',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           ),
                         ),
+
+                        const Divider(height: 24),
+
+                        // Toggles
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Auto-sync every 5 min', style: TextStyle(fontSize: 13)),
+                            Switch(value: _autoSync, onChanged: _toggleAutoSync),
+                          ],
+                        ),
+                        if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) ...[
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('Minimize to tray on close', style: TextStyle(fontSize: 13)),
+                              Switch(value: _minimizeToTray, onChanged: _toggleMinimizeToTray),
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('Sync on file changes', style: TextStyle(fontSize: 13)),
+                              Switch(value: _watchFiles, onChanged: _toggleWatchFiles),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Icon(
-                          _status.startsWith('✓')
-                              ? Icons.check_circle
-                              : Icons.info_outline,
-                          size: 16,
-                          color: _status.startsWith('✓')
-                              ? Colors.green
-                              : Colors.grey,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _status,
-                          style: TextStyle(color: Colors.grey.shade400),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
 
-            // Logs
+            // Activity Log header
             const Text(
               'Activity Log',
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
+
+            // Logs — takes remaining space
             Expanded(
               child: Container(
                 decoration: BoxDecoration(
@@ -458,7 +488,7 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
                 child: _logs.isEmpty
                     ? const Center(
                         child: Text(
-                          'No activity yet',
+                          'No activity yet — hit Sync to start',
                           style: TextStyle(color: Colors.grey),
                         ),
                       )
@@ -474,7 +504,11 @@ class _SyncScreenState extends State<SyncScreen> with TrayListener, WindowListen
                               fontFamily: 'monospace',
                               color: _logs[i].contains('↑')
                                   ? Colors.green.shade300
-                                  : Colors.blue.shade300,
+                                  : _logs[i].contains('↓')
+                                      ? Colors.blue.shade300
+                                      : _logs[i].contains('error') || _logs[i].contains('fail')
+                                          ? Colors.red.shade300
+                                          : Colors.grey.shade400,
                             ),
                           ),
                         ),

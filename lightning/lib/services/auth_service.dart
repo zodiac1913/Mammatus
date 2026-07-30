@@ -29,22 +29,39 @@ class AuthService {
   }
 
   Future<String> login(String server, String email, String password) async {
-    final url = Uri.parse('$server/api/auth/login');
-    final response = await http.post(
-      url,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'email': email, 'password': password}),
-    );
+    // Strip trailing slash from server URL
+    final cleanServer = server.endsWith('/') ? server.substring(0, server.length - 1) : server;
+    final url = Uri.parse('$cleanServer/api/auth/login');
+    
+    final http.Response response;
+    try {
+      response = await http.post(
+        url,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'email': email, 'password': password}),
+      );
+    } catch (e) {
+      throw Exception('Could not connect to server: $e');
+    }
+
+    if (response.statusCode == 404) {
+      throw Exception('Server not found. Check the URL.');
+    }
+
+    Map<String, dynamic> data;
+    try {
+      data = jsonDecode(response.body);
+    } catch (_) {
+      throw Exception('Server returned an invalid response (${response.statusCode})');
+    }
 
     if (response.statusCode != 200) {
-      final data = jsonDecode(response.body);
       throw Exception(data['error'] ?? 'Login failed');
     }
 
-    final data = jsonDecode(response.body);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_tokenKey, data['token']);
-    await prefs.setString(_serverKey, server);
+    await prefs.setString(_serverKey, cleanServer);
     await prefs.setString(_usernameKey, data['user']['username']);
 
     return data['token'];
