@@ -574,19 +574,23 @@ async function moveOrCopyBulk(fileIds) {
       return true;
     }).sort((a, b) => (a.path || a.name).localeCompare(b.path || b.name));
 
-    const options = ['<option value="">Root (top level)</option>'];
-    uniqueFolders.forEach((f) => {
-      options.push(`<option value="${f.id}">${f.path || f.name}</option>`);
-    });
-
     const html = `
       <div class="modal-overlay" id="move-modal" onclick="if(event.target===this)this.remove()">
         <div class="modal-box">
           <h2><i class="bi bi-folder-symlink"></i> Move ${fileIds.length} item(s)</h2>
-          <label for="move-destination">Move to folder:</label>
-          <select id="move-destination" style="width:100%;padding:0.5rem;margin:0.5rem 0;background:#0f0f0f;color:#e0e0e0;border:1px solid #333;border-radius:6px">
-            ${options.join('')}
-          </select>
+          <label for="move-search">Search folders:</label>
+          <input type="text" id="move-search" placeholder="Type to filter..." oninput="filterMoveList()" style="width:100%;padding:0.5rem;margin:0.5rem 0;background:#0f0f0f;color:#e0e0e0;border:1px solid #333;border-radius:6px">
+          <div id="move-folder-list" style="max-height:300px;overflow-y:auto;border:1px solid #333;border-radius:6px;margin:0.5rem 0">
+            <div class="move-folder-item" data-id="" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
+              <i class="bi bi-house"></i> Root (top level)
+            </div>
+            ${uniqueFolders.map(f => `
+              <div class="move-folder-item" data-id="${f.id}" data-path="${(f.path || f.name).toLowerCase()}" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
+                <i class="bi bi-folder-fill" style="color:#f0c040"></i> ${f.path || f.name}
+              </div>
+            `).join('')}
+          </div>
+          <input type="hidden" id="move-destination" value="">
           <div style="display:flex;gap:0.5rem;margin-top:1rem">
             <button onclick="executeBulkMove()">Move</button>
             <button onclick="document.getElementById('move-modal').remove()" style="background:#333">Cancel</button>
@@ -1825,19 +1829,23 @@ async function moveOrCopy(fileId) {
       return true;
     }).sort((a, b) => (a.path || a.name).localeCompare(b.path || b.name));
 
-    const options = ['<option value="">Root (top level)</option>'];
-    uniqueFolders.forEach((f) => {
-      options.push(`<option value="${f.id}">${f.path || f.name}</option>`);
-    });
-
     const html = `
       <div class="modal-overlay" id="move-modal" onclick="if(event.target===this)this.remove()">
         <div class="modal-box">
           <h2><i class="bi bi-folder-symlink"></i> Move File</h2>
-          <label for="move-destination">Move to folder:</label>
-          <select id="move-destination" style="width:100%;padding:0.5rem;margin:0.5rem 0;background:#0f0f0f;color:#e0e0e0;border:1px solid #333;border-radius:6px">
-            ${options.join("")}
-          </select>
+          <label for="move-search">Search folders:</label>
+          <input type="text" id="move-search" placeholder="Type to filter..." oninput="filterMoveList()" style="width:100%;padding:0.5rem;margin:0.5rem 0;background:#0f0f0f;color:#e0e0e0;border:1px solid #333;border-radius:6px">
+          <div id="move-folder-list" style="max-height:300px;overflow-y:auto;border:1px solid #333;border-radius:6px;margin:0.5rem 0">
+            <div class="move-folder-item" data-id="" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
+              <i class="bi bi-house"></i> Root (top level)
+            </div>
+            ${uniqueFolders.map(f => `
+              <div class="move-folder-item" data-id="${f.id}" data-path="${(f.path || f.name).toLowerCase()}" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
+                <i class="bi bi-folder-fill" style="color:#f0c040"></i> ${f.path || f.name}
+              </div>
+            `).join('')}
+          </div>
+          <input type="hidden" id="move-destination" value="">
           <div style="display:flex;gap:0.5rem;margin-top:1rem">
             <button onclick="executeMoveFile('${fileId}')">Move</button>
             <button onclick="document.getElementById('move-modal').remove()" style="background:#333">Cancel</button>
@@ -1849,6 +1857,23 @@ async function moveOrCopy(fileId) {
   } catch (err) {
     showNotification("Failed: " + err.message, "error");
   }
+}
+
+function filterMoveList() {
+  const query = document.getElementById('move-search').value.toLowerCase();
+  document.querySelectorAll('#move-folder-list .move-folder-item').forEach(item => {
+    const path = item.dataset.path || '';
+    const text = item.textContent.toLowerCase();
+    item.style.display = (!query || path.includes(query) || text.includes(query)) ? '' : 'none';
+  });
+}
+
+function selectMoveFolder(el) {
+  document.querySelectorAll('#move-folder-list .move-folder-item').forEach(item => {
+    item.style.background = '';
+  });
+  el.style.background = '#1a3a5a';
+  document.getElementById('move-destination').value = el.dataset.id || '';
 }
 
 async function executeMoveFile(fileId) {

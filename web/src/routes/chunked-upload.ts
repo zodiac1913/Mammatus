@@ -171,6 +171,20 @@ chunkedUploadRoutes.post("/", async (c) => {
         resolvedParentId = await resolveOrCreateParents(user.sub, sanitizedRelPath);
         filePath = sanitizedRelPath;
       }
+    } else if (!parentId) {
+      // GUARD: No parent_id and no relative path with folders.
+      // This is an old Lightning client trying to dump files at root.
+      // Block it — write to disk only, do NOT create a root-level DB record.
+      const writeResult = storageWriteFile(fileOwnerId, sanitizedFilename, content);
+      fs.unlinkSync(tmpFile);
+      if (writeResult !== 0) {
+        return c.json({ error: "Failed to save file" }, 500);
+      }
+      return c.json({
+        file: { name: sanitizedFilename, path: sanitizedFilename, size: content.length },
+        complete: true,
+        warning: "File saved but not indexed. Update Lightning to fix folder sync."
+      }, 201);
     }
 
     // Write to storage using the folder owner's storage space

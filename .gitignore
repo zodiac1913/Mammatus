@@ -9,3 +9,12 @@ web/dist/
 data/
 *.so
 .env
+
+# Lightning build artifacts (deployed via CI, not committed)
+web/public/lightning.apk
+web/public/lightning-linux.tar.gz
+web/public/lightning-windows.zip
+web/public/lightning-linux-install.sh
+
+# Backup SQL files
+*.sql
