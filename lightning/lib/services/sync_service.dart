@@ -46,7 +46,7 @@ class SyncService {
     );
 
     if (response.statusCode != 200) {
-      throw Exception('Failed to get server state');
+      throw Exception('Server state failed (${response.statusCode}): ${response.body.length > 200 ? response.body.substring(0, 200) : response.body}');
     }
 
     final data = jsonDecode(response.body);

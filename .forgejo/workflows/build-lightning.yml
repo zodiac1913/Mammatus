@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,23 +49,14 @@ jobs:
         working-directory: lightning
         run: flutter build apk --release
 
-      - name: Deploy to web/public
-        run: |
-          cp lightning/build/dist/lightning-linux.tar.gz web/public/lightning-linux.tar.gz
-          cp lightning/build/app/outputs/flutter-apk/app-release.apk web/public/lightning.apk
-
-      - name: Commit and push deployed builds
-        run: |
-          git config user.name "Forgejo CI"
-          git config user.email "ci@dirtsailor.org"
-          git add web/public/lightning-linux.tar.gz web/public/lightning.apk
-          git diff --cached --quiet || git commit -m "CI: Deploy Lightning builds [skip ci]"
-          git push
-
-      - name: Upload artifacts
+      - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: lightning-builds
-          path: |
-            lightning/build/dist/lightning-linux.tar.gz
-            lightning/build/app/outputs/flutter-apk/app-release.apk
+          name: lightning-linux.tar.gz
+          path: lightning/build/dist/lightning-linux.tar.gz
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lightning.apk
+          path: lightning/build/app/outputs/flutter-apk/app-release.apk

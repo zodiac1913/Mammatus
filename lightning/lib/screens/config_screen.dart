@@ -15,24 +15,73 @@ class ConfigScreen extends StatefulWidget {
 
 class _ConfigScreenState extends State<ConfigScreen> {
   List<_FileEntry> _entries = [];
-  String _currentPath = '';
-  final List<String> _breadcrumb = [];
+  bool _loading = true;
+  bool _showServerFolders = true;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _loadEntries();
+    _loadServerFolders();
   }
 
-  void _loadEntries() {
+  /// Fetch folder list from the server so users can pick what to sync
+  /// BEFORE downloading anything
+  Future<void> _loadServerFolders() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final serverFiles = await widget.syncService.getServerState();
+      final entries = <_FileEntry>[];
+
+      for (final f in serverFiles) {
+        final path = f['path'] as String;
+        final isDir = f['is_directory'] == true;
+        final size = f['size'] is int ? f['size'] as int : int.tryParse(f['size'].toString()) ?? 0;
+
+        // Only show top-level items (no slash in path) for the main view
+        if (!path.contains('/')) {
+          final mode = widget.syncService.config.getModeForPath(path);
+          entries.add(_FileEntry(
+            name: path,
+            relativePath: path,
+            isDirectory: isDir,
+            size: size,
+            mode: mode,
+          ));
+        }
+      }
+
+      // Sort: folders first, then by name
+      entries.sort((a, b) {
+        if (a.isDirectory && !b.isDirectory) return -1;
+        if (!a.isDirectory && b.isDirectory) return 1;
+        return a.name.compareTo(b.name);
+      });
+
+      setState(() {
+        _entries = entries;
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+      // Fall back to local file listing
+      _loadLocalEntries();
+    }
+  }
+
+  /// Fall back to showing local files if server is unreachable
+  void _loadLocalEntries() {
     final folder = widget.syncService.syncFolder;
     if (folder == null) return;
 
-    final fullPath = _currentPath.isEmpty
-        ? folder
-        : p.join(folder, _currentPath);
-    final dir = Directory(fullPath);
-
+    final dir = Directory(folder);
     if (!dir.existsSync()) {
       dir.createSync(recursive: true);
     }
@@ -41,55 +90,47 @@ class _ConfigScreenState extends State<ConfigScreen> {
 
     for (final entity in dir.listSync()) {
       final name = p.basename(entity.path);
-      if (name.startsWith('.')) continue; // Skip hidden
+      if (name.startsWith('.')) continue;
 
-      final relativePath = _currentPath.isEmpty ? name : '$_currentPath/$name';
-      final mode = widget.syncService.config.getModeForPath(relativePath);
-
-      entries.add(
-        _FileEntry(
-          name: name,
-          relativePath: relativePath,
-          isDirectory: entity is Directory,
-          size: entity is File ? entity.lengthSync() : 0,
-          mode: mode,
-        ),
-      );
+      final mode = widget.syncService.config.getModeForPath(name);
+      entries.add(_FileEntry(
+        name: name,
+        relativePath: name,
+        isDirectory: entity is Directory,
+        size: entity is File ? entity.lengthSync() : 0,
+        mode: mode,
+      ));
     }
 
-    // Sort: folders first, then by name
     entries.sort((a, b) {
       if (a.isDirectory && !b.isDirectory) return -1;
       if (!a.isDirectory && b.isDirectory) return 1;
       return a.name.compareTo(b.name);
     });
 
-    setState(() => _entries = entries);
-  }
-
-  void _navigateInto(String folderName) {
-    _breadcrumb.add(folderName);
-    _currentPath = _breadcrumb.join('/');
-    _loadEntries();
-  }
-
-  void _navigateUp() {
-    if (_breadcrumb.isEmpty) return;
-    _breadcrumb.removeLast();
-    _currentPath = _breadcrumb.join('/');
-    _loadEntries();
-  }
-
-  void _navigateToBreadcrumb(int index) {
-    _breadcrumb.removeRange(index + 1, _breadcrumb.length);
-    _currentPath = _breadcrumb.join('/');
-    _loadEntries();
+    setState(() {
+      _entries = entries;
+      _showServerFolders = false;
+    });
   }
 
   Future<void> _setMode(_FileEntry entry, SyncMode mode) async {
     widget.syncService.config.setMode(entry.relativePath, mode);
-    await widget.syncService.config.save(widget.syncService.syncFolder!);
-    _loadEntries();
+    if (widget.syncService.syncFolder != null) {
+      await widget.syncService.config.save(widget.syncService.syncFolder!);
+    }
+    setState(() {
+      final index = _entries.indexWhere((e) => e.relativePath == entry.relativePath);
+      if (index >= 0) {
+        _entries[index] = _FileEntry(
+          name: entry.name,
+          relativePath: entry.relativePath,
+          isDirectory: entry.isDirectory,
+          size: entry.size,
+          mode: mode,
+        );
+      }
+    });
   }
 
   @override
@@ -101,56 +142,75 @@ class _ConfigScreenState extends State<ConfigScreen> {
           icon: const Icon(Icons.arrow_back),
           onPressed: () => Navigator.of(context).pop(),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: _loadServerFolders,
+            tooltip: 'Refresh from server',
+          ),
+        ],
       ),
       body: Column(
         children: [
-          // Breadcrumb
+          // Info bar
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             color: const Color(0xFF1a1a1a),
             child: Row(
               children: [
-                InkWell(
-                  onTap: () {
-                    _breadcrumb.clear();
-                    _currentPath = '';
-                    _loadEntries();
-                  },
-                  child: const Text(
-                    'Root',
-                    style: TextStyle(color: Colors.blue),
-                  ),
+                Icon(
+                  _showServerFolders ? Icons.cloud : Icons.folder,
+                  size: 16,
+                  color: Colors.grey,
                 ),
-                for (int i = 0; i < _breadcrumb.length; i++) ...[
-                  const Text(' / ', style: TextStyle(color: Colors.grey)),
-                  InkWell(
-                    onTap: () => _navigateToBreadcrumb(i),
-                    child: Text(
-                      _breadcrumb[i],
-                      style: const TextStyle(color: Colors.blue),
-                    ),
-                  ),
-                ],
+                const SizedBox(width: 8),
+                Text(
+                  _showServerFolders
+                      ? 'Showing server folders — choose what to sync'
+                      : 'Showing local files',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
               ],
             ),
           ),
 
-          // File list
+          // Main content
           Expanded(
-            child: _entries.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Empty folder',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: _entries.length,
-                    itemBuilder: (context, index) {
-                      final entry = _entries[index];
-                      return _buildFileRow(entry);
-                    },
-                  ),
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null && _entries.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.cloud_off, size: 48, color: Colors.grey),
+                              const SizedBox(height: 12),
+                              Text('Could not load server folders',
+                                  style: TextStyle(color: Colors.grey.shade400)),
+                              const SizedBox(height: 8),
+                              Text(_error!, style: const TextStyle(fontSize: 11, color: Colors.red)),
+                              const SizedBox(height: 16),
+                              ElevatedButton(
+                                onPressed: _loadServerFolders,
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _entries.isEmpty
+                        ? const Center(
+                            child: Text('No files found', style: TextStyle(color: Colors.grey)),
+                          )
+                        : ListView.builder(
+                            itemCount: _entries.length,
+                            itemBuilder: (context, index) {
+                              final entry = _entries[index];
+                              return _buildFileRow(entry);
+                            },
+                          ),
           ),
 
           // Legend
@@ -186,33 +246,26 @@ class _ConfigScreenState extends State<ConfigScreen> {
         entry.name,
         style: TextStyle(
           color: entry.mode == SyncMode.dontSync ? Colors.grey : Colors.white,
-          decoration: entry.mode == SyncMode.dontSync
-              ? TextDecoration.lineThrough
-              : null,
+          decoration: entry.mode == SyncMode.dontSync ? TextDecoration.lineThrough : null,
         ),
       ),
       subtitle: !entry.isDirectory && entry.size > 0
-          ? Text(
-              _formatSize(entry.size),
-              style: const TextStyle(fontSize: 11, color: Colors.grey),
-            )
+          ? Text(_formatSize(entry.size), style: const TextStyle(fontSize: 11, color: Colors.grey))
           : null,
       trailing: PopupMenuButton<SyncMode>(
         initialValue: entry.mode,
         onSelected: (mode) => _setMode(entry, mode),
         itemBuilder: (_) => SyncMode.values
-            .map(
-              (mode) => PopupMenuItem(
-                value: mode,
-                child: Row(
-                  children: [
-                    Icon(mode.icon, size: 18, color: _getModeColor(mode)),
-                    const SizedBox(width: 8),
-                    Text(mode.label),
-                  ],
-                ),
-              ),
-            )
+            .map((mode) => PopupMenuItem(
+                  value: mode,
+                  child: Row(
+                    children: [
+                      Icon(mode.icon, size: 18, color: _getModeColor(mode)),
+                      const SizedBox(width: 8),
+                      Text(mode.label),
+                    ],
+                  ),
+                ))
             .toList(),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -225,16 +278,12 @@ class _ConfigScreenState extends State<ConfigScreen> {
             children: [
               Icon(entry.mode.icon, size: 14, color: modeColor),
               const SizedBox(width: 4),
-              Text(
-                entry.mode.label,
-                style: TextStyle(fontSize: 11, color: modeColor),
-              ),
+              Text(entry.mode.label, style: TextStyle(fontSize: 11, color: modeColor)),
               const Icon(Icons.arrow_drop_down, size: 16),
             ],
           ),
         ),
       ),
-      onTap: entry.isDirectory ? () => _navigateInto(entry.name) : null,
     );
   }
 
