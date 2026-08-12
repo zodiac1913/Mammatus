@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-linux-android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +49,16 @@ jobs:
         working-directory: lightning
         run: flutter build apk --release
 
+      - name: Deploy builds to web/public
+        run: |
+          cp lightning/build/dist/lightning-linux.tar.gz web/public/lightning-linux.tar.gz
+          cp lightning/build/app/outputs/flutter-apk/app-release.apk web/public/lightning.apk
+          git config user.name "Forgejo CI"
+          git config user.email "ci@dirtsailor.org"
+          git add web/public/lightning-linux.tar.gz web/public/lightning.apk
+          git diff --cached --quiet || git commit -m "CI: Update Linux and Android builds"
+          git push || true
+
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
@@ -60,3 +70,44 @@ jobs:
         with:
           name: lightning.apk
           path: lightning/build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Get dependencies
+        working-directory: lightning
+        run: flutter pub get
+
+      - name: Build Windows
+        working-directory: lightning
+        run: flutter build windows --release
+
+      - name: Package Windows
+        working-directory: lightning
+        run: |
+          mkdir -p build/dist
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath build\dist\lightning-windows.zip
+        shell: pwsh
+
+      - name: Deploy to web/public
+        run: |
+          copy lightning\build\dist\lightning-windows.zip web\public\lightning-windows.zip
+          git config user.name "Forgejo CI"
+          git config user.email "ci@dirtsailor.org"
+          git add web/public/lightning-windows.zip
+          git diff --cached --quiet || git commit -m "CI: Update Windows build"
+          git push || true
+        shell: bash
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lightning-windows.zip
+          path: lightning/build/dist/lightning-windows.zip
