@@ -20,14 +20,22 @@ RUN cd web && bun install --production
 # ==============================================================
 # Final image: Collabora + PostgreSQL + our app
 # ==============================================================
-FROM collabora/code:latest
+# Pinned: newer CODE images (after 26.04.2.1.1) are distroless — no /bin/sh or
+# apt-get — so the RUN steps below can't execute. Don't switch back to :latest.
+FROM collabora/code:26.04.2.1.1
 
 USER root
 
-# Install PostgreSQL, nginx, and Bun
+# Install PostgreSQL, nginx, and Bun.
+# PostgreSQL is pinned to 16 (from the official PGDG apt repo) because the
+# existing mammatus_db volume was initialized by 16. The base image is
+# Debian 13, whose default "postgresql" is 17 and refuses to open v16 data.
+# Changing major versions requires a pg_upgrade or dump/restore first.
 RUN mkdir -p /var/lib/apt/lists/partial && \
     apt-get update && \
-    apt-get install -y postgresql postgresql-client sudo curl unzip nginx && \
+    apt-get install -y postgresql-common ca-certificates sudo curl unzip nginx && \
+    /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
+    apt-get install -y postgresql-16 postgresql-client-16 && \
     curl -fsSL https://bun.sh/install | bash && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 

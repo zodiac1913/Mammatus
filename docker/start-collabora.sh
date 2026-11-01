@@ -31,12 +31,38 @@ PGHBA
 fi
 
 echo "Starting PostgreSQL..."
-sudo -u postgres /usr/lib/postgresql/*/bin/pg_ctl -D "$PG_DATA" -l /var/log/postgresql.log start -w -t 30
+echo "  data dir version: $(cat "$PG_DATA/PG_VERSION" 2>/dev/null)  installed: $(ls /usr/lib/postgresql)"
+# This container is the only thing that uses this data volume, so a leftover
+# postmaster.pid is always stale (left by a crash/kill). Remove it, otherwise
+# Postgres refuses to start with "another server might be running".
+rm -f "$PG_DATA/postmaster.pid"
+if ! sudo -u postgres /usr/lib/postgresql/*/bin/pg_ctl -D "$PG_DATA" -l /var/log/postgresql.log start -w -t 30; then
+  echo "❌ PostgreSQL failed to start. Log:"
+  tail -n 40 /var/log/postgresql.log
+  exit 1
+fi
 sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='mammatus'" | grep -q 1 || \
   sudo -u postgres psql -c "CREATE USER mammatus WITH PASSWORD 'mammatus' CREATEDB;"
 sudo -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname='mammatus'" | grep -q 1 || \
   sudo -u postgres psql -c "CREATE DATABASE mammatus OWNER mammatus;"
 echo "✅ PostgreSQL ready"
+
+# ============================================================
+# Clean shutdown
+# This script is PID 1, so `docker stop` sends SIGTERM here, not to the
+# services. Without this, Docker SIGKILLs everything after the grace period
+# and Postgres never shuts down cleanly (stale postmaster.pid, crash recovery).
+# ============================================================
+shutdown() {
+  trap - TERM INT
+  echo "🛑 Stopping Mammatus..."
+  for pid in ${BUN_PID:-} ${COOL_PID:-}; do kill -TERM "$pid" 2>/dev/null || true; done
+  for pid in ${BUN_PID:-} ${COOL_PID:-}; do wait "$pid" 2>/dev/null || true; done
+  sudo -u postgres /usr/lib/postgresql/*/bin/pg_ctl -D "$PG_DATA" stop -m fast -w -t 20 || true
+  echo "✅ Stopped cleanly"
+  exit 0
+}
+trap shutdown TERM INT
 
 # ============================================================
 # Collabora — use THEIR entrypoint with THEIR env vars
@@ -78,4 +104,10 @@ JWT_SECRET="${JWT_SECRET}" \
 BUN_PID=$!
 
 echo "✅ Mammatus Cloud ready"
-wait -n $COOL_PID $BUN_PID
+
+
+# Returns when a service exits on its own OR when a signal arrives (trap runs).
+# `|| true` keeps set -e from skipping the shutdown below.
+wait -n "$COOL_PID" "$BUN_PID" || true
+echo "⚠️  A service exited unexpectedly; shutting down so Docker can restart us."
+shutdown
