@@ -2,36 +2,46 @@
 // Mammatus Cloud - Frontend Application
 // ============================================================
 
-// Ensure random background is applied on script load and when pages are shown
-(function applyRandomBackground() {
+// Background images — fetched dynamically from the server so you can just
+// drop new images into web/public/assets/ and they'll be picked up automatically
+let _cachedBackgrounds = null;
+
+async function _getBackgrounds() {
+  if (_cachedBackgrounds) return _cachedBackgrounds;
   try {
-    const _backgrounds = [
-      '/assets/MammatusDavidLion.png',
-      '/assets/SleepingInTheStorm.png',
-      '/assets/SleepingInTheStorm2.png',
-      '/assets/Noah.png',
-      '/assets/JonahAndWhale.png'
-    ];
-    const pick = _backgrounds[Math.floor(Math.random() * _backgrounds.length)];
+    const res = await fetch('/api/backgrounds');
+    const data = await res.json();
+    if (data.backgrounds && data.backgrounds.length > 0) {
+      _cachedBackgrounds = data.backgrounds;
+      return _cachedBackgrounds;
+    }
+  } catch (e) {
+    // fall through to default
+  }
+  // Fallback if the endpoint fails
+  _cachedBackgrounds = [
+    '/assets/MammatusDavidLion.png',
+    '/assets/SleepingInTheStorm.png',
+    '/assets/SleepingInTheStorm2.png',
+    '/assets/Noah.png',
+    '/assets/JonahAndWhale.png'
+  ];
+  return _cachedBackgrounds;
+}
+
+async function _applyRandomBackground() {
+  try {
+    const backgrounds = await _getBackgrounds();
+    const pick = backgrounds[Math.floor(Math.random() * backgrounds.length)];
     document.documentElement.style.setProperty('--bg-image', `url('${pick}')`);
   } catch (e) {
     // ignore
   }
-})();
+}
 
-window.addEventListener('pageshow', function () {
-  try {
-    const _backgrounds = [
-      '/assets/MammatusDavidLion.png',
-      '/assets/SleepingInTheStorm.png',
-      '/assets/SleepingInTheStorm2.png',
-      '/assets/Noah.png',
-      '/assets/JonahAndWhale.png'
-    ];
-    const pick = _backgrounds[Math.floor(Math.random() * _backgrounds.length)];
-    document.documentElement.style.setProperty('--bg-image', `url('${pick}')`);
-  } catch (e) {}
-});
+// Apply on script load and when pages are shown
+_applyRandomBackground();
+window.addEventListener('pageshow', _applyRandomBackground);
 
 const API = "";
 let token = localStorage.getItem("mammatus_token");
@@ -69,22 +79,66 @@ async function api(path, options = {}) {
 // Navigation
 // ============================================================
 
+const VIEW_TITLES = {
+  auth: "Sign in",
+  dashboard: "Dashboard",
+  files: "Files",
+  public: "Public files",
+  shared: "Shared with me",
+  admin: "Admin",
+};
+let viewShown = false;
+
+// Shows exactly one view ("auth" or a page name) inside the single <main>.
+// Updates header visibility, nav state, document title, and (after the first
+// view) moves focus to the view's <h1> so assistive tech announces the change.
+function setView(name) {
+  const isAuth = name === "auth";
+  const view = document.getElementById(isAuth ? "auth-screen" : `page-${name}`);
+
+  document.getElementById("auth-screen").style.display = isAuth ? "" : "none";
+  document.querySelectorAll(".page").forEach((p) => (p.style.display = "none"));
+  if (!isAuth) view.style.display = "block";
+  document.getElementById("app-header").classList.toggle("d-none", isAuth);
+
+  document.querySelectorAll(".nav-link").forEach((l) => {
+    const active = l.dataset.page === name;
+    l.classList.toggle("active", active);
+    if (active) l.setAttribute("aria-current", "page");
+    else l.removeAttribute("aria-current");
+  });
+
+  document.title = `${VIEW_TITLES[name]} – Mammatus`;
+
+  // The one <h1> names the current view (Tzedek/WCAG: a single level-1 heading).
+  const h1 = document.getElementById("view-title");
+  h1.textContent = VIEW_TITLES[name];
+  if (viewShown) h1.focus({ preventScroll: true });
+  viewShown = true;
+}
+
+// Skip link: send focus to the right place for the current login state.
+// Logged out -> first field of the visible sign-in/register form.
+// Logged in  -> the active page's content container (next Tab enters it).
+function skipToMain(e) {
+  e.preventDefault();
+  let target;
+  if (token && currentUser) {
+    target = document.getElementById(`page-${currentPage}`);
+    target.setAttribute("tabindex", "-1");
+  } else {
+    const registering =
+      document.getElementById("register-form").style.display !== "none";
+    target = document.getElementById(registering ? "reg-username" : "login-email");
+  }
+  target.focus();
+  target.scrollIntoView({ block: "nearest" });
+}
+
 function navigateTo(page) {
   currentPage = page;
   localStorage.setItem("mammatus_page", page);
-
-  // Hide all pages
-  document.querySelectorAll(".page").forEach((p) => (p.style.display = "none"));
-
-  // Show target page
-  document.getElementById(`page-${page}`).style.display = "block";
-
-  // Update nav active state
-  document
-    .querySelectorAll(".nav-link")
-    .forEach((l) => l.classList.remove("active"));
-  const activeLink = document.querySelector(`.nav-link[data-page="${page}"]`);
-  if (activeLink) activeLink.classList.add("active");
+  setView(page);
 
   // Load page data
   if (page === "dashboard") loadDashboard();
@@ -103,12 +157,14 @@ function showLogin() {
   document.getElementById("login-form").style.display = "";
   document.getElementById("register-form").style.display = "none";
   document.getElementById("auth-error").style.display = "none";
+  hideLoginError();
 }
 
 function showRegister() {
   document.getElementById("login-form").style.display = "none";
   document.getElementById("register-form").style.display = "";
   document.getElementById("auth-error").style.display = "none";
+  hideLoginError();
 }
 
 function showAuthError(msg) {
@@ -117,35 +173,83 @@ function showAuthError(msg) {
   el.style.display = "";
 }
 
-async function handleLogin(e) {
-  e.preventDefault();
+// Toggle the inline login error (#login-error uses Bootstrap's d-none to hide).
+// Also drives aria-invalid on the inputs for screen-reader users.
+function showLoginError(msg) {
+  const el = document.getElementById("login-error");
+  if (el) {
+    if (msg) el.textContent = msg;
+    el.classList.remove("d-none");
+  }
+  const email = document.getElementById("login-email");
+  const pw = document.getElementById("login-password");
+  if (email) email.setAttribute("aria-invalid", "true");
+  if (pw) pw.setAttribute("aria-invalid", "true");
+}
+
+function hideLoginError() {
+  const el = document.getElementById("login-error");
+  if (el) el.classList.add("d-none");
+  const email = document.getElementById("login-email");
+  const pw = document.getElementById("login-password");
+  if (email) email.setAttribute("aria-invalid", "false");
+  if (pw) pw.setAttribute("aria-invalid", "false");
+}
+
+// Enter-key handler for the login inputs. Only attempts login once a
+// password has been entered (so Enter in an empty field does nothing).
+function maybeLogin() {
+  const pw = document.getElementById("login-password").value;
+  if (pw && pw.length > 0) handleLogin();
+}
+
+async function handleLogin() {
+  // Clear any previous error before attempting
+  hideLoginError();
+
+  const emailVal = document.getElementById("login-email").value.trim();
+  const pwVal = document.getElementById("login-password").value;
+
+  // Basic presence check (API-driven, no HTML form validation)
+  if (!emailVal || !pwVal) {
+    showLoginError("Please enter your username/email and password.");
+    return;
+  }
+
   try {
     const data = await api("/api/auth/login", {
       method: "POST",
-      body: {
-        email: document.getElementById("login-email").value,
-        password: document.getElementById("login-password").value,
-      },
+      body: { email: emailVal, password: pwVal },
     });
     token = data.token;
     currentUser = data.user;
     localStorage.setItem("mammatus_token", token);
+    hideLoginError();
     showApp();
   } catch (err) {
-    showAuthError(err.message);
+    // Invalid credentials or server error — show inline error
+    showLoginError("Bad Username or Password.");
   }
 }
 
-async function handleRegister(e) {
-  e.preventDefault();
+async function handleRegister() {
+  const username = document.getElementById("reg-username").value.trim();
+  const email = document.getElementById("reg-email").value.trim();
+  const password = document.getElementById("reg-password").value;
+
+  if (!username || !email || !password) {
+    showAuthError("Please fill in username, email, and password.");
+    return;
+  }
+  if (password.length < 8) {
+    showAuthError("Password must be at least 8 characters.");
+    return;
+  }
+
   try {
     const data = await api("/api/auth/register", {
       method: "POST",
-      body: {
-        username: document.getElementById("reg-username").value,
-        email: document.getElementById("reg-email").value,
-        password: document.getElementById("reg-password").value,
-      },
+      body: { username, email, password },
     });
     token = data.token;
     currentUser = data.user;
@@ -165,8 +269,7 @@ function logout() {
     clearInterval(chatInterval);
     chatInterval = null;
   }
-  document.getElementById("app-shell").style.display = "none";
-  document.getElementById("auth-screen").style.display = "";
+  setView("auth");
 }
 
 // ============================================================
@@ -175,7 +278,6 @@ function logout() {
 
 async function showApp() {
   document.getElementById("auth-screen").style.display = "none";
-  document.getElementById("app-shell").style.display = "";
 
   if (!currentUser) {
     try {
@@ -188,6 +290,10 @@ async function showApp() {
   }
 
   document.getElementById("user-info").textContent = currentUser.username;
+  // Accessible name must start with the visible text (the username), WCAG 2.5.3.
+  const userMenuBtn = document.getElementById("user-menu-btn");
+  userMenuBtn.setAttribute("aria-label", `${currentUser.username}: User menu`);
+  userMenuBtn.title = `${currentUser.username}: User menu`;
   document.getElementById("nav-admin").style.display = currentUser.is_admin
     ? ""
     : "none";
@@ -416,7 +522,7 @@ function renderFileTable(files) {
     .map(
       (f) => `
     <tr data-id="${f.id}">
-      <td class="col-check"><input type="checkbox" class="file-checkbox" data-id="${f.id}" onchange="updateBulkActionState()"></td>
+      <td class="col-check"><input type="checkbox" class="file-checkbox" data-id="${f.id}" aria-label="Select ${escapeAttr(f.name)}" onchange="updateBulkActionState()"></td>
       <td class="col-actions">
         <div class="file-actions-cell">
           <button class="action-dropdown-btn" onclick="toggleFileMenu(event, '${f.id}', '${escapeAttr(f.name)}', '${f.mime_type}', ${f.is_directory})" title="Actions">
@@ -854,7 +960,7 @@ function openPdfViewer(id, name) {
 
   const editorEl = document.getElementById("onlyoffice-editor");
   editorEl.innerHTML = `
-    <iframe src="${getViewUrl(id)}#toolbar=1" style="width:100%;height:calc(100vh - 50px);border:none;background:#333;"></iframe>
+    <iframe src="${getViewUrl(id)}#toolbar=1" title="PDF preview: ${escapeAttr(name)}" style="width:100%;height:calc(100vh - 50px);border:none;background:#333;"></iframe>
   `;
 }
 
@@ -1011,7 +1117,7 @@ async function openOnlyOffice(id, name) {
     const editorEl = document.getElementById("onlyoffice-editor");
     const formId = "collabora-form-" + Date.now();
     editorEl.innerHTML = `
-      <iframe name="collabora-frame" style="width:100%;height:calc(100vh - 50px);border:none;"></iframe>
+      <iframe name="collabora-frame" title="Document editor: ${escapeAttr(name)}" style="width:100%;height:calc(100vh - 50px);border:none;"></iframe>
       <form id="${formId}" action="${data.editor_url}" method="POST" target="collabora-frame" style="display:none">
         <input name="access_token" value="${data.token}">
         <input name="access_token_ttl" value="${data.token_ttl}">
@@ -1487,8 +1593,7 @@ function hideCreateUser() {
   document.getElementById("create-user-form").style.display = "none";
 }
 
-async function createUser(e) {
-  e.preventDefault();
+async function createUser() {
   try {
     await api("/api/admin/users", {
       method: "POST",
@@ -1526,6 +1631,7 @@ function renderGroupsList(groups) {
       </div>
       ${g.description ? `<p style="color:#888;font-size:0.85rem;margin-bottom:0.5rem">${g.description}</p>` : ""}
       <div style="display:flex;gap:0.5rem;margin-bottom:0.5rem">
+        <label for="add-member-${g.id}" class="sr-only">Add username to ${escapeAttr(g.name)}</label>
         <input type="text" id="add-member-${g.id}" placeholder="Add username" style="flex:1;padding:0.3rem 0.5rem;font-size:0.85rem">
         <button onclick="addGroupMember('${g.id}')" style="padding:0.3rem 0.6rem;font-size:0.8rem">Add</button>
         <button onclick="viewGroupMembers('${g.id}', '${g.name}')" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#333">Members</button>
@@ -1756,6 +1862,7 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.user-dropdown')) {
     const userMenu = document.getElementById('user-dropdown-menu');
     if (userMenu) userMenu.style.display = 'none';
+    document.getElementById('user-menu-btn')?.setAttribute('aria-expanded', 'false');
   }
 });
 
@@ -2267,7 +2374,7 @@ function downloadSharedFile(fileId) {
 if (token) {
   showApp();
 } else {
-  document.getElementById("auth-screen").style.display = "";
+  setView("auth");
 }
 
 // ============================================================
@@ -2275,7 +2382,13 @@ if (token) {
 // ============================================================
 function toggleUserDropdown() {
   const menu = document.getElementById("user-dropdown-menu");
-  menu.style.display = menu.style.display === "none" ? "" : "none";
+  // Use explicit flex/none — Bootstrap's .dropdown-menu sets display:none,
+  // so an empty string would fall back to hidden instead of showing. Use
+  // "flex" (not "block") so the menu's d-flex flex-column layout applies.
+  const isHidden = window.getComputedStyle(menu).display === "none";
+  menu.style.display = isHidden ? "flex" : "none";
+  // Keep the toggle's expanded state in sync for screen readers.
+  document.getElementById("user-menu-btn").setAttribute("aria-expanded", String(isHidden));
 }
 
 
@@ -2285,6 +2398,7 @@ function toggleUserDropdown() {
 // ============================================================
 function showUserSettings() {
   document.getElementById("user-dropdown-menu").style.display = "none";
+  document.getElementById("user-menu-btn").setAttribute("aria-expanded", "false");
   loadUserProfile();
   document.getElementById("settings-modal").style.display = "";
 }
@@ -2303,8 +2417,7 @@ async function loadUserProfile() {
   } catch (err) {}
 }
 
-async function saveUserSettings(e) {
-  e.preventDefault();
+async function saveUserSettings() {
   try {
     await api("/api/profile", {
       method: "PUT",
@@ -2346,7 +2459,7 @@ async function loadCalendar() {
       embedUrl = `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(cal)}&ctz=America/New_York&mode=AGENDA&showTitle=0&showNav=1&showPrint=0&showTabs=0&showCalendars=0`;
     }
 
-    widget.innerHTML = `<iframe src="${embedUrl}" style="width:100%;height:300px;border:none;border-radius:8px" frameborder="0"></iframe>`;
+    widget.innerHTML = `<iframe src="${embedUrl}" title="Your Google Calendar agenda" style="width:100%;height:300px;border:none;border-radius:8px" frameborder="0"></iframe>`;
   } catch (err) {}
 }
 

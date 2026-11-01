@@ -153,6 +153,23 @@ app.get("/lightning.apk", async (c) => {
   return c.json({ error: "File not available yet" }, 404);
 });
 
+// List background images from the assets folder (auto-detects any image dropped in)
+app.get("/api/backgrounds", async (c) => {
+  try {
+    const fs = await import("fs");
+    const assetsDir = `${import.meta.dir}/../public/assets`;
+    const files = fs.readdirSync(assetsDir);
+    // Only image files, exclude icons/logos used elsewhere
+    const backgrounds = files
+      .filter((f) => /\.(png|jpg|jpeg|webp|gif)$/i.test(f))
+      .filter((f) => !/^(MammatusIcon|\.gitkeep)/i.test(f))
+      .map((f) => `/assets/${f}`);
+    return c.json({ backgrounds });
+  } catch (e) {
+    return c.json({ backgrounds: [] });
+  }
+});
+
 // Health check
 app.get("/health", (c) => c.json({ status: "ok" }));
 
@@ -180,14 +197,44 @@ async function proxyToCollabora(c: any) {
   }
 }
 
+// Serve index.html with server-side values injected (so the client never has
+// to ask a second time). Replaces placeholders before sending.
+async function serveIndexHtml() {
+  const { getSetting } = await import("./utils/auth");
+  let html = await Bun.file(`${import.meta.dir}/../public/index.html`).text();
+
+  // Decide whether the "Create an account" link should show.
+  // Registration is open if there are no users yet (first-user setup) OR the
+  // allow_registration setting is "true".
+  let registrationOpen = false;
+  try {
+    const userCount = await db`SELECT COUNT(*) as count FROM users`;
+    const isFirstUser = parseInt(userCount[0].count) === 0;
+    registrationOpen = isFirstUser || (await getSetting("allow_registration")) === "true";
+  } catch {
+    registrationOpen = false;
+  }
+
+  html = html.replaceAll("__REGISTRATION_DISPLAY__", registrationOpen ? "" : "none");
+
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
 // Static frontend (catch-all)
 app.get("/*", async (c) => {
   const reqPath = c.req.path === "/" ? "/index.html" : c.req.path;
+
+  // index.html gets server-side injection
+  if (reqPath === "/index.html") {
+    return serveIndexHtml();
+  }
+
   const file = Bun.file(`${import.meta.dir}/../public${reqPath}`);
   if (await file.exists()) {
     return new Response(file);
   }
-  return new Response(Bun.file(`${import.meta.dir}/../public/index.html`));
+  // SPA fallback — also inject into index.html
+  return serveIndexHtml();
 });
 
 // Startup
