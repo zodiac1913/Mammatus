@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Mammatus Cloud - Self-hosted file storage and collaboration">
+  <title>Mammatus Cloud</title>
+  <link rel="icon" type="image/png" href="/pics/MammatusIcon.png">
+  <!-- <link rel="stylesheet" href="/vendor/bootstrap/bootstrap.min.css"> -->
+  <link rel="stylesheet" href="/vendor/bootstrap-icons/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="/catsStrap.css">
+  <link rel="stylesheet" href="/style.css?v=10">
+  <script>
+    // Random background — fetched dynamically so dropping images into
+    // /web/public/assets/ is all that's needed. Falls back to defaults.
+    (function () {
+      var fallback = [
+        '/assets/MammatusDavidLion.png',
+        '/assets/SleepingInTheStorm.png',
+        '/assets/SleepingInTheStorm2.png',
+        '/assets/Noah.png',
+        '/assets/JonahAndWhale.png'
+      ];
+      function setBg(list) {
+        var pick = list[Math.floor(Math.random() * list.length)];
+        document.documentElement.style.setProperty('--bg-image', "url('" + pick + "')");
+      }
+      // Set an immediate fallback so there's no flash, then refine from the server
+      setBg(fallback);
+      fetch('/api/backgrounds')
+        .then(function (r) { return r.json(); })
+        .then(function (d) { if (d.backgrounds && d.backgrounds.length) setBg(d.backgrounds); })
+        .catch(function () {});
+    })();
+  </script>
+</head>
+<body>
+  <!-- Keyboard-first skip link. Uses Bootstrap's visually-hidden-focusable
+       (which uses !important, so it stays hidden until focused regardless of
+       other CSS). Targets the single <main id="maincontent"> below. -->
+  <div id="app">
+    <!-- App header: hidden (d-none) until logged in. Toggled by setView() in app.js. -->
+    <header id="app-header" class="d-none bg-dark bg-opacity-75 shadow-lg rounded-2">
+      <div class="header-left">
+        <sml-reactive-button class="btn btn-dark bg-opacity-50 shadow-lg rounded-2 ms-2"
+          data-url="/"
+          aria-label="Mammatus Login" title="Mammatus Login" data-text="Mammatus"
+          data-icon="pics/cloud-lightning.svg" data-alt="Mammatus cloud with lightning logo">
+        </sml-reactive-button>
+      <a href="#maincontent" class="visually-hidden-focusable skip-link" onclick="skipToMain(event)">Skip to main content</a>
+
+        <nav class="main-nav" aria-label="Main navigation">
+          <a href="#" class="nav-link" data-page="dashboard" onclick="navigateTo('dashboard')">Dashboard</a>
+          <a href="#" class="nav-link" data-page="files" onclick="navigateTo('files')">Files</a>
+          <a href="#" class="nav-link" data-page="public" onclick="navigateTo('public')">Public</a>
+          <a href="#" class="nav-link" data-page="shared" onclick="navigateTo('shared')">Shared</a>
+          <a href="#" class="nav-link" data-page="admin" id="nav-admin" style="display:none" onclick="navigateTo('admin')">Admin</a>
+          <button class="toolbar-icon-btn" onclick="showLightningDownload()" title="Download Lightning Sync" aria-label="Download Lightning sync client" style="font-size:1.2rem;color:#f0c040;background:none;border:none;cursor:pointer">
+            <i class="bi bi-lightning-charge-fill"></i>
+          </button>
+        </nav>
+      </div>
+      <div class="header-right ms-auto">
+        <div class="user-dropdown">
+          <button id="user-menu-btn" class="user-dropdown-toggle" onclick="toggleUserDropdown()" aria-haspopup="true" aria-expanded="false" aria-controls="user-dropdown-menu" aria-label="User menu" title="User menu">
+            <span id="user-avatar" aria-hidden="true">👤</span>
+            <span id="user-info"></span>
+            <span class="chevron" aria-hidden="true">▾</span>
+          </button>
+          <div id="user-dropdown-menu" class="dropdown-menu flex-column" style="display:none" role="menu" aria-label="User actions">
+            <a href="#" onclick="showUserSettings()" role="menuitem">⚙️ Settings</a>
+            <a href="#" onclick="navigateTo('admin')" id="dropdown-admin" style="display:none" role="menuitem">🔧 Admin</a>
+            <a href="#" onclick="logout()" role="menuitem">🚪 Logout</a>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- The one and only main landmark. Contains the login view and every app page;
+         setView() shows exactly one of them. -->
+    <main id="maincontent" tabindex="-1">
+    <!-- The page's only <h1>. Text and focus are managed by setView() in app.js. -->
+    <h1 id="view-title" class="visually-hidden" tabindex="-1">Sign in</h1>
+    <!-- Auth Screen -->
+    <div id="auth-screen" class="screen" data-initial-setup="__INITIAL_SETUP__">
+      <div class="auth-container">
+        <div class="auth-logo bg-dark bg-opacity-50 shadow-lg rounded-2"
+            aria-label="Mammatus Login" title="Mammatus Login"><img src="pics/MammatusIcon.png" alt="" aria-hidden="true" style="height:1em;width:auto;vertical-align:-0.15em"> Mammatus</div>
+        <p class="subtitle bg-dark shadow-lg rounded-4">Your cloud, your rules.</p>
+
+        <div id="login-form" class="form-section" style="display:__LOGIN_DISPLAY__" role="form" aria-label="Sign in form">
+          <h2>Sign In</h2>
+          <div>
+            <label for="login-email" class="sr-only">* Email or username</label>
+            <input type="text" id="login-email" placeholder="Email or Username"
+              required aria-label="Email or username" autocomplete="username"
+              aria-invalid="false" aria-errormessage="login-error"
+              onkeydown="if(event.key==='Enter')maybeLogin()">
+
+            <label for="login-password" class="sr-only"><span>*</span> Password</label>
+            <input type="password" id="login-password" placeholder="Password" required
+              aria-label="Password" autocomplete="current-password"
+              aria-invalid="false" aria-errormessage="login-error"
+              onkeydown="if(event.key==='Enter')maybeLogin()">
+            <!-- <button type="submit" class="btn btn-MidnightBlue">Sign In</button> -->
+            <p id="login-error" class="d-none" role="alert" aria-live="assertive">Bad Username or Password.</p>
+            <sml-reactive-button onclick="handleLogin()" aria-label="Sign In with your account" 
+              title="Sign In with your account" data-icon="bi bi-key-fill" 
+              data-text="Sign In" class="btn btn-MidnightBlue"></sml-reactive-button>
+          </div>
+          <p class="switch-link" id="register-link-wrap" style="display:__REGISTRATION_DISPLAY__">
+            <a href="#" onclick="showRegister()" role="button">Create an account</a>
+          </p>
+        </div>
+
+        <div id="register-form" class="form-section" style="display:__REGISTER_FORM_DISPLAY__" role="form" aria-label="Create account form">
+          <h2>__REGISTER_HEADING__</h2>
+          <div>
+            <label for="reg-username" class="sr-only">Username</label>
+            <input type="text" id="reg-username" placeholder="Username" required aria-label="Username" autocomplete="username"
+              onkeydown="if(event.key==='Enter')handleRegister()">
+            <label for="reg-email" class="sr-only">Email address</label>
+            <input type="email" id="reg-email" placeholder="Email" required aria-label="Email address" autocomplete="email"
+              onkeydown="if(event.key==='Enter')handleRegister()">
+            <label for="reg-password" class="sr-only">Password</label>
+            <input type="password" id="reg-password" placeholder="Password (min 8 chars)" required minlength="8" aria-label="Password" autocomplete="new-password"
+              onkeydown="if(event.key==='Enter')handleRegister()">
+            <sml-reactive-button onclick="handleRegister()" aria-label="Create your account"
+              title="Create your account" data-icon="bi bi-person-plus-fill"
+              data-text="Create Account" class="btn btn-MidnightBlue"></sml-reactive-button>
+          </div>
+          <p class="switch-link" style="display:__LOGIN_LINK_DISPLAY__">
+            <a href="#" onclick="showLogin()" role="button">Already have an account?</a>
+          </p>
+        </div>
+
+        <div id="auth-error" class="error" style="display:none" role="alert" aria-live="polite"></div>
+      </div>
+    </div>
+
+      <!-- Dashboard Page -->
+      <div id="page-dashboard" class="page" style="display:none">
+        <div class="dashboard">
+          <section class="widget" aria-label="Announcements" id="announcements-widget">
+            <h2>📢 Announcements <button id="new-announcement-btn" onclick="showAnnouncementForm()" style="font-size:0.75rem;padding:0.2rem 0.5rem;margin-left:0.5rem;display:none">+ New</button></h2>
+            <div id="announcements-list"></div>
+          </section>
+          <section class="widget" aria-label="Recent files">
+            <h2>📄 Recent Files</h2>
+            <div id="recent-files" role="list"></div>
+          </section>
+          <section class="widget" aria-label="Information">
+            <h2>ℹ️ Info</h2>
+            <div id="info-widget">
+              <div id="weather-display" aria-live="polite"><p class="widget-placeholder">Set your zip code in settings for weather</p></div>
+              <hr style="border-color:#2a2a2a;margin:1rem 0" aria-hidden="true">
+              <div id="storage-display"><p class="widget-placeholder">Storage info coming soon</p></div>
+            </div>
+          </section>
+          <section class="widget" aria-label="Calendar" id="calendar-widget-section" style="display:none">
+            <h2>📅 Calendar</h2>
+            <div id="calendar-widget"></div>
+          </section>
+          <section class="widget" aria-label="Chat">
+            <h2>💬 Chat</h2>
+            <div id="chat-widget">
+              <div id="chat-online" style="margin-bottom:0.5rem;font-size:0.8rem;color:#888" aria-live="polite"></div>
+              <div id="chat-messages" style="height:250px;overflow-y:auto;margin-bottom:0.5rem" role="log" aria-label="Chat messages" aria-live="polite"></div>
+              <div style="display:flex;gap:0.5rem">
+                <label for="chat-input" class="sr-only">Chat message</label>
+                <input type="text" id="chat-input" placeholder="Type a message..." style="flex:1" onkeydown="if(event.key==='Enter')sendChatMessage()" aria-label="Type a chat message">
+                <button onclick="sendChatMessage()" aria-label="Send message">Send</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Files Page -->
+      <div id="page-files" class="page" style="display:none">
+        <!-- Files Toolbar -->
+        <div class="files-toolbar">
+          <div class="files-toolbar-left">
+            <nav id="breadcrumb"></nav>
+          </div>
+          <div class="files-toolbar-right">
+            <div class="files-search" role="search">
+              <i class="bi bi-search" aria-hidden="true"></i>
+              <input type="text" id="file-search-input" placeholder="Search files..." oninput="filterFiles()" aria-label="Search files">
+            </div>
+            <button class="toolbar-icon-btn" onclick="loadFiles()" title="Reload files" aria-label="Reload files"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
+            <label for="filter-type" class="sr-only">Filter by type</label>
+            <select id="filter-type" class="toolbar-select" onchange="filterFiles()" aria-label="Filter by file type">
+              <option value="">All types</option>
+              <option value="folder">Folders</option>
+              <option value="document">Documents</option>
+              <option value="spreadsheet">Spreadsheets</option>
+              <option value="presentation">Presentations</option>
+              <option value="image">Images</option>
+              <option value="audio">Audio</option>
+              <option value="video">Video</option>
+              <option value="pdf">PDF</option>
+              <option value="text">Text/Code</option>
+            </select>
+            <label for="filter-modified" class="sr-only">Filter by date modified</label>
+            <select id="filter-modified" class="toolbar-select" onchange="filterFiles()" aria-label="Filter by date modified">
+              <option value="">Modified</option>
+              <option value="today">Today</option>
+              <option value="week">This week</option>
+              <option value="month">This month</option>
+              <option value="year">This year</option>
+            </select>
+            <label for="filter-people" class="sr-only">Filter by person</label>
+            <select id="filter-people" class="toolbar-select" onchange="filterFiles()" aria-label="Filter by person">
+              <option value="">People</option>
+            </select>
+            <button class="toolbar-icon-btn" onclick="toggleTrash()" title="View trash" aria-label="View trash"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+          </div>
+        </div>
+
+        <!-- File Actions Bar -->
+        <div class="files-actions-bar">
+          <div class="files-actions">
+            <sml-reactive-button onclick="createFolder()" data-icon="bi bi-folder-plus" data-text="New Folder" title="Create a new folder" aria-label="Create a new folder"></sml-reactive-button>
+            <sml-reactive-button onclick="document.getElementById('file-upload').click()" data-icon="bi bi-file-earmark-arrow-up" data-text="Upload" title="Upload files" aria-label="Upload files"></sml-reactive-button>
+            <sml-reactive-button onclick="document.getElementById('folder-upload').click()" data-icon="bi bi-folder-symlink" data-text="Upload Folder" title="Upload a folder" aria-label="Upload a folder"></sml-reactive-button>
+            <input type="file" id="file-upload" style="display:none" onchange="uploadFile(event)" multiple>
+            <input type="file" id="folder-upload" style="display:none" onchange="uploadFile(event)" webkitdirectory multiple>
+          </div>
+          <div id="files-storage-bar" class="files-storage-bar"></div>
+        </div>
+
+        <!-- File Table -->
+        <div class="file-table-container" role="region" aria-label="File list">
+          <table class="file-table" role="grid" aria-label="Files and folders">
+            <caption class="table-caption">
+              Your files and folders. Each row lists an item with a selection checkbox, an actions menu, the name, type, size, and the date it was last modified. Use the column headers to sort.
+            </caption>
+            <thead>
+              <tr>
+                <th class="col-check" scope="col"><input type="checkbox" id="select-all-files" onchange="toggleSelectAll()" aria-label="Select all files"></th>
+                <th class="col-actions" scope="col" aria-label="Actions">
+                  <i class="bi bi-arrow-down-square" aria-hidden="true"></i>
+                  <button id="bulk-action-btn" class="action-dropdown-btn" onclick="showBulkMenu(event)" style="display:none" aria-label="Bulk actions"></button>
+                </th>
+                <th class="col-name" scope="col" onclick="sortFiles('name')">Name <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
+                <th class="col-type" scope="col">Type</th>
+                <th class="col-size" scope="col" onclick="sortFiles('size')">Size <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
+                <th class="col-modified" scope="col" onclick="sortFiles('modified')">Modified <i class="bi bi-arrow-down-up" aria-hidden="true"></i></th>
+              </tr>
+            </thead>
+            <tbody id="file-table-body"></tbody>
+          </table>
+        </div>
+
+        <!-- Drop Overlay -->
+        <div id="drop-overlay" class="drop-overlay" style="display:none">
+          <div class="drop-overlay-content">
+            <span class="drop-icon"><i class="bi bi-cloud-arrow-up" style="font-size:3rem"></i></span>
+            <p>Drop files here to upload</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Public Files Page -->
+      <div id="page-public" class="page" style="display:none">
+        <div class="files-actions-bar">
+          <div class="files-actions">
+            <sml-reactive-button class="btn btn-gold" onclick="createPublicFolder()"
+              data-icon="bi bi-folder-plus" data-text="New Folder"
+              title="New Folder: create a public folder" aria-label="New Folder: create a public folder"></sml-reactive-button>
+            <sml-reactive-button class="btn btn-gold" onclick="document.getElementById('public-upload').click()"
+              data-icon="bi bi-file-earmark-arrow-up" data-text="Upload"
+              title="Upload: add files to Public" aria-label="Upload: add files to Public"></sml-reactive-button>
+            <input type="file" id="public-upload" style="display:none" onchange="uploadPublicFile(event)" multiple>
+          </div>
+          <nav id="public-breadcrumb" aria-label="Public folder navigation"></nav>
+        </div>
+        <div class="file-table-container" role="region" aria-label="Public file list">
+          <table class="file-table" role="grid">
+            <caption class="table-caption">
+              Public files shared with everyone. Each row shows the item name, type, size, who uploaded it, and the available actions.
+            </caption>
+            <thead>
+              <tr>
+                <th class="col-name" scope="col">Name</th>
+                <th class="col-type" scope="col">Type</th>
+                <th class="col-size" scope="col">Size</th>
+                <th class="col-modified" scope="col">Uploaded by</th>
+                <th class="col-actions" scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="public-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Shared With Me Page -->
+      <div id="page-shared" class="page" style="display:none">
+        <h2 style="padding:1.5rem 2rem;font-size:1.2rem">Files shared with you</h2>
+        <div class="file-table-container" role="region" aria-label="Shared file list">
+          <table class="file-table" role="grid">
+            <caption class="table-caption">
+              Files other people have shared with you. Each row shows the item name, type, size, who shared it, and the available actions.
+            </caption>
+            <thead>
+              <tr>
+                <th class="col-name" scope="col">Name</th>
+                <th class="col-type" scope="col">Type</th>
+                <th class="col-size" scope="col">Size</th>
+                <th class="col-modified" scope="col">Shared by</th>
+                <th class="col-actions" scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="shared-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Admin Page -->
+      <div id="page-admin" class="page" style="display:none">
+        <div class="admin-content">
+          <section class="admin-section">
+            <h2>Settings</h2>
+            <label class="setting-toggle" for="allow-reg-toggle">
+              <input type="checkbox" id="allow-reg-toggle" onchange="toggleRegistration()">
+              <span>Allow public registration</span>
+            </label>
+          </section>
+
+          <section class="admin-section">
+            <h2>Users</h2>
+            <button onclick="showCreateUser()" style="margin-bottom:1rem">+ Create User</button>
+            <div id="users-list"></div>
+          </section>
+
+          <div id="create-user-form" style="display:none" class="admin-section">
+            <h2>Create User</h2>
+            <div>
+              <label for="new-user-username" class="sr-only">Username</label>
+              <input type="text" id="new-user-username" placeholder="Username" required aria-label="Username" autocomplete="username">
+              <label for="new-user-email" class="sr-only">Email address</label>
+              <input type="email" id="new-user-email" placeholder="Email" required aria-label="Email address" autocomplete="email">
+              <label for="new-user-password" class="sr-only">Password</label>
+              <input type="password" id="new-user-password" placeholder="Password" required minlength="8" aria-label="Password" autocomplete="new-password">
+              <label for="new-user-admin" style="display:flex;align-items:center;gap:0.5rem;margin:0.5rem 0">
+                <input type="checkbox" id="new-user-admin"> Admin
+              </label>
+              <button type="button" onclick="createUser()">Create</button>
+              <button type="button" onclick="hideCreateUser()">Cancel</button>
+            </div>
+          </div>
+
+          <section class="admin-section">
+            <h2>Groups</h2>
+            <div style="display:flex;gap:0.5rem;margin-bottom:1rem">
+              <label for="new-group-name" class="sr-only">Group name</label>
+              <input type="text" id="new-group-name" placeholder="Group name" style="flex:1">
+              <button onclick="createGroup()">+ Create Group</button>
+            </div>
+            <div id="groups-list"></div>
+          </section>
+        </div>
+      </div>
+
+    </main>
+
+      <!-- Editor Screen (full page overlay) -->
+      <div id="editor-screen" class="screen editor-overlay" style="display:none" role="dialog" aria-label="File editor" aria-modal="true">
+        <div class="editor-header">
+          <span id="editor-filename"></span>
+          <div class="editor-header-actions">
+            <button id="editor-download-btn" onclick="downloadCurrentFile()" style="display:none" aria-label="Download file">⬇️ Download</button>
+            <button onclick="closeEditor()" aria-label="Close editor">✕ Close</button>
+          </div>
+        </div>
+        <div id="onlyoffice-editor" role="document"></div>
+      </div>
+
+      <!-- Settings Modal -->
+      <div id="settings-modal" class="modal-overlay" style="display:none" role="dialog" aria-label="User settings" aria-modal="true">
+        <div class="modal-box">
+          <h2>⚙️ User Settings</h2>
+          <div>
+            <label for="settings-zip">Zip Code (for weather)</label>
+            <input type="text" id="settings-zip" placeholder="e.g. 90210" aria-describedby="zip-help">
+            <small id="zip-help" style="color:#666">Enter your US zip code for local weather</small>
+            <label for="settings-calendar" style="margin-top:1rem">Google Calendar ID or Embed URL</label>
+            <input type="text" id="settings-calendar" placeholder="e.g. your.email@gmail.com" aria-describedby="cal-help">
+            <small id="cal-help" style="color:#666">Your Google Calendar ID (email) or full embed URL. Calendar must be public.</small>
+            <button type="button" onclick="saveUserSettings()">Save</button>
+            <button type="button" onclick="closeSettings()">Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Share Modal -->
+      <div id="share-modal" class="modal-overlay" style="display:none" role="dialog" aria-label="Share file" aria-modal="true">
+        <div class="modal-box">
+          <h2><i class="bi bi-share"></i> Share: <span id="share-filename"></span></h2>
+          <div style="margin-bottom:1rem">
+            <label for="share-username">Share with user</label>
+            <input type="text" id="share-username" placeholder="Username">
+          </div>
+          <div style="margin-bottom:1rem">
+            <label for="share-group">Or share with group</label>
+            <input type="text" id="share-group" placeholder="Group name">
+          </div>
+          <div style="margin-bottom:1rem">
+            <label for="share-permission">Permission</label>
+            <select id="share-permission" class="toolbar-select" style="width:100%;padding:0.5rem">
+              <option value="view">View only</option>
+              <option value="edit">Can edit</option>
+            </select>
+          </div>
+          <div style="margin-bottom:1rem">
+            <label for="share-expiry">Expires in (days, blank = never)</label>
+            <input type="number" id="share-expiry" placeholder="e.g. 7" min="1">
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            <button onclick="shareWithUser()">Share with user/group</button>
+            <button onclick="generateShareLink()" style="background:#2d6b3f">Generate public link</button>
+            <button type="button" onclick="closeShareModal()" style="background:#333">Cancel</button>
+          </div>
+          <div id="share-result" style="margin-top:1rem;display:none">
+            <label>Share link:</label>
+            <input type="text" id="share-link-output" readonly style="cursor:pointer" onclick="this.select();document.execCommand('copy')">
+            <small style="color:#888">Click to copy</small>
+          </div>
+        </div>
+      </div>
+  </div>
+
+  <!-- Bootstrap JS bundle (includes Popper) -->
+  <script src="/vendor/bootstrap/bootstrap.bundle.min.js"></script>
+
+  <!-- SML component library (registers <sml-reactive-button> and other custom elements) -->
+  <script type="module" src="/sml/sml.js?v=3"></script>
+  <script type="module" src="/sml/smlReactiveButton.js?v=3"></script>
+
+  <script>
+    // Load app.js with a cache-busting timestamp so edge caches don't serve stale files
+    (function() {
+      const v = Date.now();
+      const s = document.createElement('script');
+      s.src = `/app.js?v=${v}`;
+      s.async = false;
+      document.body.appendChild(s);
+    })();
+  </script>
+</body>
+</html>

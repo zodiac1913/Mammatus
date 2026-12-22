@@ -1,0 +1,29 @@
+services:
+  mammatus:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "9930:3000" # Mammatus
+      - "9980:9980" # Collabora
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-}
+      COLLABORA_WOPI_HOST: ${COLLABORA_WOPI_HOST:-}
+    volumes:
+      - mammatus_data:/data
+      - mammatus_db:/var/lib/postgresql/data
+      - ./web/public:/app/web/public
+      - ./web/src:/app/web/src
+    cap_add:
+      - MKNOD
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    restart: unless-stopped
+    # Time for start-collabora.sh's shutdown trap to stop Collabora, Bun and
+    # Postgres cleanly before Docker falls back to SIGKILL (default is 10s).
+    stop_grace_period: 45s
+
+volumes:
+  mammatus_data:
+  mammatus_db:

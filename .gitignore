@@ -1,0 +1,29 @@
+# Lightning is maintained separately.
+/lightning/
+/web/public/lightning.apk
+/web/public/lightning-windows.zip
+/web/public/lightning-linux.tar.gz
+/web/public/lightning-linux-install.sh
+
+# Local configuration, databases, and credentials
+.env
+.env.*
+!.env.example
+.vscode/
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+*.key
+*.pem
+*.p12
+*.pfx
+.mammatus-jwt-secret*
+
+# Local build and test output
+node_modules/
+.zig-cache/
+zig-out/
+__pycache__/
+*.pyc
