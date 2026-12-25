@@ -174,18 +174,26 @@ filesRoutes.post("/mkdir", async (c) => {
     return c.json({ error: nameError }, 400);
   }
 
-  // Determine path
+  // Determine path. Inside a folder the user owns, or a shared folder they can
+  // edit, the new folder lives in (and belongs to) the PARENT'S OWNER.
   let dirPath = name;
+  let ownerId: string = user.sub;
   if (parent_id) {
-    const parent = await db`SELECT path FROM files WHERE id = ${parent_id} AND user_id = ${user.sub}`;
-    if (parent.length === 0) {
+    const parent = await getEditableFolder(user.sub, parent_id);
+    if (!parent) {
+      // Distinguish "can see it but view-only" from "doesn't exist / no access"
+      const visible = await getAccessibleItem(user.sub, parent_id);
+      if (visible?.is_directory) {
+        return c.json({ error: "You only have view access to this folder" }, 403);
+      }
       return c.json({ error: "Parent directory not found" }, 404);
     }
-    dirPath = `${parent[0].path}/${name}`;
+    dirPath = `${parent.path}/${name}`;
+    ownerId = parent.user_id;
   }
 
-  // Create on filesystem
-  const result = storageMkdir(user.sub, dirPath);
+  // Create on filesystem (in the owner's storage)
+  const result = storageMkdir(ownerId, dirPath);
   if (result !== 0) {
     return c.json({ error: "Failed to create directory" }, 500);
   }
@@ -193,7 +201,7 @@ filesRoutes.post("/mkdir", async (c) => {
   // Create metadata record
   const [dir] = await db`
     INSERT INTO files (user_id, name, path, is_directory, parent_id)
-    VALUES (${user.sub}, ${name}, ${dirPath}, true, ${parent_id})
+    VALUES (${ownerId}, ${name}, ${dirPath}, true, ${parent_id ?? null})
     RETURNING id, name, path, is_directory, parent_id, created_at, updated_at
   `;
 
@@ -279,6 +287,38 @@ export async function getAccessibleItem(userId: string, fileId: string) {
         fs.shared_with_id = ${userId}
         OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${userId})
       )
+      AND (fs.expires_at IS NULL OR fs.expires_at > now())
+    )
+  `;
+  return shared.length > 0 ? shared[0] : null;
+}
+
+// A folder the user may CREATE things in: their own, or one shared with them
+// (directly, via a group, or via a shared parent folder) with 'edit' permission
+// that hasn't expired. Returns the row (including the OWNER's user_id) or null.
+export async function getEditableFolder(userId: string, folderId: string) {
+  const own = await db`
+    SELECT id, name, path, user_id FROM files
+    WHERE id = ${folderId} AND user_id = ${userId} AND is_directory = true
+  `;
+  if (own.length > 0) return own[0];
+
+  const shared = await db`
+    SELECT f.id, f.name, f.path, f.user_id FROM files f
+    WHERE f.id = ${folderId} AND f.is_directory = true
+    AND EXISTS (
+      WITH RECURSIVE parent_chain AS (
+        SELECT id, parent_id FROM files WHERE id = ${folderId}
+        UNION ALL
+        SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
+      )
+      SELECT 1 FROM file_shares fs
+      JOIN parent_chain pc ON fs.file_id = pc.id
+      WHERE (
+        fs.shared_with_id = ${userId}
+        OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${userId})
+      )
+      AND fs.permission = 'edit'
       AND (fs.expires_at IS NULL OR fs.expires_at > now())
     )
   `;
