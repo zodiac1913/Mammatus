@@ -1200,3 +1200,15 @@ header {
 .lightning-modal-close:hover {
   background: #444;
 }
+
+/* Indeterminate state for the progress bar (server is busy, no % yet) */
+.upload-progress-fill.upload-progress-busy {
+  animation: upload-progress-pulse 1.2s ease-in-out infinite;
+}
+@keyframes upload-progress-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .upload-progress-fill.upload-progress-busy { animation: none; opacity: 0.7; }
+}

@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { db } from "../db/client";
 import { authMiddleware } from "../middleware/auth";
 import crypto from "crypto";
+import { contentDisposition } from "../utils/http";
 
 export const sharesRoutes = new Hono();
 
@@ -140,7 +141,7 @@ sharesRoutes.get("/public/:token/download", async (c) => {
   return new Response(content, {
     headers: {
       "Content-Type": file.mime_type,
-      "Content-Disposition": `attachment; filename="${file.name}"`,
+      "Content-Disposition": contentDisposition("attachment", file.name),
     },
   });
 });

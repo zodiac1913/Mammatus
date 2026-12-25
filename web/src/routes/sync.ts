@@ -3,6 +3,7 @@ import { db } from "../db/client";
 import { authMiddleware } from "../middleware/auth";
 import { storageReadFile } from "../storage/ffi";
 import crypto from "crypto";
+import { contentDisposition } from "../utils/http";
 
 export const syncRoutes = new Hono();
 
@@ -103,7 +104,7 @@ syncRoutes.get("/download", async (c) => {
   return new Response(content, {
     headers: {
       "Content-Type": files[0].mime_type,
-      "Content-Disposition": `attachment; filename="${files[0].name}"`,
+      "Content-Disposition": contentDisposition("attachment", files[0].name),
     },
   });
 });

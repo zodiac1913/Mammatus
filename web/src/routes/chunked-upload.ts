@@ -77,6 +77,11 @@ chunkedUploadRoutes.post("/", async (c) => {
     .replace(/\s+/g, ' ')         // Collapse whitespace
     .trim();
 
+  // "", "." and ".." are never valid file names (".." would escape the folder)
+  if (!sanitizedFilename || sanitizedFilename === "." || sanitizedFilename === "..") {
+    return c.json({ error: "Invalid file name" }, 400);
+  }
+
   // Check upload size limit on first chunk
   if (chunkIndex === 0 && totalSize > 0) {
     // Check if uploading to a shared folder — verify edit permission
@@ -163,7 +168,7 @@ chunkedUploadRoutes.post("/", async (c) => {
       // Sanitize each segment of the path
       const pathParts = relativePath.split("/").map(seg =>
         seg.replace(/[<>:"|?*]/g, '').replace(/[''`]/g, '').replace(/\s+/g, ' ').trim()
-      ).filter(seg => seg.length > 0);
+      ).filter(seg => seg.length > 0 && seg !== "." && seg !== "..");
 
       if (pathParts.length > 1) {
         // Resolve/create parent folders and get the final parent_id

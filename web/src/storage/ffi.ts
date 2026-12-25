@@ -65,6 +65,32 @@ try {
   // We'll provide a JS fallback below
 }
 
+// ------------------------------------------------------------
+// Path safety. Storage paths are built as <data>/<userId>/<relPath> (in both
+// the Zig library and the JS fallback) with no further checks, and relPath
+// ultimately comes from user-controlled names. Reject anything that could
+// leave the user's own directory before it reaches disk.
+// ------------------------------------------------------------
+export class UnsafePathError extends Error {
+  constructor(message = "Unsafe storage path") {
+    super(message);
+    this.name = "UnsafePathError";
+  }
+}
+
+const STORAGE_OWNER_RE = /^[A-Za-z0-9_-]+$/; // UUIDs and "_public"
+
+export function isSafeStoragePath(userId: string, relPath: string): boolean {
+  if (typeof userId !== "string" || !STORAGE_OWNER_RE.test(userId)) return false;
+  if (typeof relPath !== "string" || relPath.includes("\0")) return false;
+  // No ".." segment (either slash style); names like "a..b" are fine
+  return !relPath.split(/[\\/]/).some((seg) => seg === "..");
+}
+
+function assertSafePath(userId: string, relPath: string): void {
+  if (!isSafeStoragePath(userId, relPath)) throw new UnsafePathError();
+}
+
 function toBuffer(str: string): Buffer {
   return Buffer.from(str, "utf-8");
 }
@@ -78,6 +104,7 @@ export function storageInit(dataDir: string): number {
 }
 
 export function storageMkdir(userId: string, dirPath: string): number {
+  assertSafePath(userId, dirPath); // throws -> request rejected before any DB row
   if (!lib) return mkdirFallback(userId, dirPath);
   const userBuf = toBuffer(userId);
   const pathBuf = toBuffer(dirPath);
@@ -94,6 +121,7 @@ export function storageWriteFile(
   filePath: string,
   content: Buffer
 ): number {
+  assertSafePath(userId, filePath); // throws -> request rejected before any DB row
   if (!lib) return writeFileFallback(userId, filePath, content);
   const userBuf = toBuffer(userId);
   const pathBuf = toBuffer(filePath);
@@ -111,12 +139,14 @@ export function storageReadFile(
   userId: string,
   filePath: string
 ): Buffer | null {
+  if (!isSafeStoragePath(userId, filePath)) return null;
   // Always use the JS fallback for reads — the FFI pointer passing
   // for large files is unreliable with Bun's current FFI implementation
   return readFileFallback(userId, filePath);
 }
 
 export function storageDeleteFile(userId: string, filePath: string): number {
+  if (!isSafeStoragePath(userId, filePath)) return -1;
   if (!lib) return deleteFileFallback(userId, filePath);
   const userBuf = toBuffer(userId);
   const pathBuf = toBuffer(filePath);
@@ -129,6 +159,7 @@ export function storageDeleteFile(userId: string, filePath: string): number {
 }
 
 export function storageDeleteDir(userId: string, dirPath: string): number {
+  if (!isSafeStoragePath(userId, dirPath)) return -1;
   if (!lib) return deleteDirFallback(userId, dirPath);
   const userBuf = toBuffer(userId);
   const pathBuf = toBuffer(dirPath);
@@ -141,6 +172,7 @@ export function storageDeleteDir(userId: string, dirPath: string): number {
 }
 
 export function storageFileSize(userId: string, filePath: string): number {
+  if (!isSafeStoragePath(userId, filePath)) return -1;
   if (!lib) return fileSizeFallback(userId, filePath);
   const userBuf = toBuffer(userId);
   const pathBuf = toBuffer(filePath);
@@ -155,6 +187,7 @@ export function storageFileSize(userId: string, filePath: string): number {
 }
 
 export function storageExists(userId: string, filePath: string): boolean {
+  if (!isSafeStoragePath(userId, filePath)) return false;
   if (!lib) return existsFallback(userId, filePath);
   const userBuf = toBuffer(userId);
   const pathBuf = toBuffer(filePath);

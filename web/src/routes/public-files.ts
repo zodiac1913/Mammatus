@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { db } from "../db/client";
 import { authMiddleware } from "../middleware/auth";
 import { storageWriteFile, storageReadFile, storageMkdir, storageDeleteFile, storageDeleteDir } from "../storage/ffi";
+import { contentDisposition, itemNameError } from "../utils/http";
 
 export const publicFilesRoutes = new Hono();
 
@@ -43,7 +44,8 @@ publicFilesRoutes.post("/mkdir", async (c) => {
   const user = c.get("user");
   const { name, parent_id } = await c.req.json();
 
-  if (!name) return c.json({ error: "Name required" }, 400);
+  const nameError = itemNameError(name);
+  if (nameError) return c.json({ error: nameError }, 400);
 
   let dirPath = name;
   if (parent_id) {
@@ -71,6 +73,8 @@ publicFilesRoutes.post("/upload", async (c) => {
   const parentId = formData.get("parent_id") as string | null;
 
   if (!file) return c.json({ error: "No file provided" }, 400);
+  const fileNameError = itemNameError(file.name);
+  if (fileNameError) return c.json({ error: fileNameError }, 400);
 
   let filePath = file.name;
   if (parentId) {
@@ -93,22 +97,51 @@ publicFilesRoutes.post("/upload", async (c) => {
   return c.json({ file: record }, 201);
 });
 
-// Download from public
+// Download from public (a folder downloads as a zip of everything under it)
 publicFilesRoutes.get("/:id/download", async (c) => {
   const fileId = c.req.param("id");
   const files = await db`
-    SELECT name, path, mime_type FROM public_files WHERE id = ${fileId} AND is_directory = false
+    SELECT id, name, path, mime_type, is_directory FROM public_files WHERE id = ${fileId}
   `;
   if (files.length === 0) return c.json({ error: "Not found" }, 404);
 
   const fileInfo = files[0];
+
+  if (fileInfo.is_directory) {
+    const { zipSync } = await import("fflate");
+    const rows = await db`
+      WITH RECURSIVE folder_tree AS (
+        SELECT id, path, is_directory FROM public_files WHERE parent_id = ${fileInfo.id}
+        UNION ALL
+        SELECT pf.id, pf.path, pf.is_directory
+        FROM public_files pf JOIN folder_tree ft ON pf.parent_id = ft.id
+      )
+      SELECT path FROM folder_tree WHERE is_directory = false
+    `;
+    const zipData: Record<string, Uint8Array> = {};
+    for (const row of rows) {
+      const content = storageReadFile("_public", row.path);
+      if (!content) continue;
+      const rel = row.path.startsWith(fileInfo.path + "/")
+        ? row.path.slice(fileInfo.path.length + 1)
+        : row.path;
+      zipData[rel] = new Uint8Array(content);
+    }
+    return new Response(zipSync(zipData), {
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": contentDisposition("attachment", `${fileInfo.name}.zip`),
+      },
+    });
+  }
+
   const content = storageReadFile("_public", fileInfo.path);
   if (!content) return c.json({ error: "File not found on disk" }, 404);
 
   return new Response(content, {
     headers: {
       "Content-Type": fileInfo.mime_type,
-      "Content-Disposition": `attachment; filename="${fileInfo.name}"`,
+      "Content-Disposition": contentDisposition("attachment", fileInfo.name),
     },
   });
 });

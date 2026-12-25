@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { authRoutes } from "./routes/auth";
-import { filesRoutes } from "./routes/files";
+import { filesRoutes, getAccessibleItem, zipFolderResponse } from "./routes/files";
+import { contentDisposition } from "./utils/http";
 import { wopiRoutes } from "./routes/wopi";
 import { adminRoutes } from "./routes/admin";
 import { profileRoutes } from "./routes/profile";
@@ -16,7 +17,8 @@ import { groupsRoutes } from "./routes/groups";
 import { announcementsRoutes } from "./routes/announcements";
 import { db } from "./db/client";
 import { runMigrations } from "./db/migrate";
-import { storageInit } from "./storage/ffi";
+import { storageInit, UnsafePathError } from "./storage/ffi";
+import path from "path";
 
 const app = new Hono();
 
@@ -40,37 +42,15 @@ app.get("/api/files/:id/view", async (c) => {
   const payload = await verifyToken(tokenParam);
   if (!payload) return c.json({ error: "Invalid token" }, 401);
 
-  // Check own files first
-  let files = await db`
-    SELECT name, path, mime_type, user_id FROM files
-    WHERE id = ${fileId} AND user_id = ${payload.sub} AND is_directory = false
-  `;
+  // Own files, or items shared with the user (directly, via group, or via a parent folder)
+  const fileInfo = await getAccessibleItem(payload.sub, fileId);
+  if (!fileInfo) return c.json({ error: "File not found" }, 404);
 
-  // If not own file, check shared access
-  if (files.length === 0) {
-    files = await db`
-      SELECT f.name, f.path, f.mime_type, f.user_id FROM files f
-      WHERE f.id = ${fileId} AND f.is_directory = false
-      AND EXISTS (
-        WITH RECURSIVE parent_chain AS (
-          SELECT id, parent_id FROM files WHERE id = ${fileId}
-          UNION ALL
-          SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
-        )
-        SELECT 1 FROM file_shares fs
-        JOIN parent_chain pc ON fs.file_id = pc.id
-        WHERE (
-          fs.shared_with_id = ${payload.sub}
-          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${payload.sub})
-        )
-        AND (fs.expires_at IS NULL OR fs.expires_at > now())
-      )
-    `;
+  // Folders can't be viewed inline; hand them back as a zip (owner's storage)
+  if (fileInfo.is_directory) {
+    return zipFolderResponse(fileInfo.user_id, fileInfo);
   }
 
-  if (files.length === 0) return c.json({ error: "File not found" }, 404);
-
-  const fileInfo = files[0];
   const { storageReadFile } = await import("./storage/ffi");
   const content = storageReadFile(fileInfo.user_id, fileInfo.path);
 
@@ -79,7 +59,7 @@ app.get("/api/files/:id/view", async (c) => {
   return new Response(content, {
     headers: {
       "Content-Type": fileInfo.mime_type,
-      "Content-Disposition": `${c.req.query("download") ? "attachment" : "inline"}; filename="${fileInfo.name}"`,
+      "Content-Disposition": contentDisposition(c.req.query("download") ? "attachment" : "inline", fileInfo.name),
     },
   });
 });
@@ -220,6 +200,16 @@ async function serveIndexHtml() {
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
+// A name/path that would escape the user's storage area -> clean 400 (the
+// storage layer throws before anything is written or recorded in the DB)
+app.onError((err, c) => {
+  if (err instanceof UnsafePathError) {
+    return c.json({ error: "Invalid file or folder name" }, 400);
+  }
+  console.error(err);
+  return c.json({ error: "Internal server error" }, 500);
+});
+
 // Static frontend (catch-all)
 app.get("/*", async (c) => {
   const reqPath = c.req.path === "/" ? "/index.html" : c.req.path;
@@ -229,9 +219,14 @@ app.get("/*", async (c) => {
     return serveIndexHtml();
   }
 
-  const file = Bun.file(`${import.meta.dir}/../public${reqPath}`);
-  if (await file.exists()) {
-    return new Response(file);
+  // Only serve files that resolve INSIDE public/ (blocks "/../" traversal)
+  const publicRoot = path.resolve(import.meta.dir, "../public");
+  const target = path.resolve(publicRoot, "." + reqPath);
+  if (!reqPath.includes("\0") && target.startsWith(publicRoot + path.sep)) {
+    const file = Bun.file(target);
+    if (await file.exists()) {
+      return new Response(file);
+    }
   }
   // SPA fallback — also inject into index.html
   return serveIndexHtml();

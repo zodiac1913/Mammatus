@@ -10,6 +10,7 @@ import {
   storageExists,
 } from "../storage/ffi";
 import { logAudit } from "../utils/audit";
+import { contentDisposition, itemNameError } from "../utils/http";
 
 export const filesRoutes = new Hono();
 
@@ -168,8 +169,9 @@ filesRoutes.post("/mkdir", async (c) => {
   const user = c.get("user");
   const { name, parent_id } = await c.req.json();
 
-  if (!name) {
-    return c.json({ error: "Directory name is required" }, 400);
+  const nameError = itemNameError(name);
+  if (nameError) {
+    return c.json({ error: nameError }, 400);
   }
 
   // Determine path
@@ -218,6 +220,11 @@ filesRoutes.post("/upload", async (c) => {
     return c.json({ error: `File too large. Your limit is ${maxMB}MB` }, 413);
   }
 
+  const fileNameError = itemNameError(file.name);
+  if (fileNameError) {
+    return c.json({ error: fileNameError }, 400);
+  }
+
   // Determine path
   let filePath = file.name;
   if (parentId) {
@@ -247,88 +254,100 @@ filesRoutes.post("/upload", async (c) => {
   return c.json({ file: record }, 201);
 });
 
-// Download file
+// Look up a file/folder the user may access: their own, or one shared with
+// them (directly, via a group, or via a shared parent folder) and not expired.
+// Returns the row (including the OWNER's user_id) or null.
+export async function getAccessibleItem(userId: string, fileId: string) {
+  const own = await db`
+    SELECT id, name, path, mime_type, is_directory, user_id FROM files
+    WHERE id = ${fileId} AND user_id = ${userId}
+  `;
+  if (own.length > 0) return own[0];
+
+  const shared = await db`
+    SELECT f.id, f.name, f.path, f.mime_type, f.is_directory, f.user_id FROM files f
+    WHERE f.id = ${fileId}
+    AND EXISTS (
+      WITH RECURSIVE parent_chain AS (
+        SELECT id, parent_id FROM files WHERE id = ${fileId}
+        UNION ALL
+        SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
+      )
+      SELECT 1 FROM file_shares fs
+      JOIN parent_chain pc ON fs.file_id = pc.id
+      WHERE (
+        fs.shared_with_id = ${userId}
+        OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${userId})
+      )
+      AND (fs.expires_at IS NULL OR fs.expires_at > now())
+    )
+  `;
+  return shared.length > 0 ? shared[0] : null;
+}
+
+// Every file (not folder) under a folder, read from the OWNER's storage.
+// Callers must have already verified the requester may access this folder.
+async function collectFolderFiles(
+  ownerId: string,
+  folder: { id: string; path: string },
+): Promise<{ rel: string; content: Uint8Array }[]> {
+  const rows = await db`
+    WITH RECURSIVE folder_tree AS (
+      SELECT id, path, is_directory FROM files
+      WHERE parent_id = ${folder.id} AND user_id = ${ownerId}
+      UNION ALL
+      SELECT f.id, f.path, f.is_directory
+      FROM files f JOIN folder_tree ft ON f.parent_id = ft.id
+      WHERE f.user_id = ${ownerId}
+    )
+    SELECT path FROM folder_tree WHERE is_directory = false
+  `;
+  const out: { rel: string; content: Uint8Array }[] = [];
+  for (const row of rows) {
+    const content = storageReadFile(ownerId, row.path);
+    if (!content) continue;
+    const rel = row.path.startsWith(folder.path + "/")
+      ? row.path.slice(folder.path.length + 1)
+      : row.path;
+    out.push({ rel, content: new Uint8Array(content) });
+  }
+  return out;
+}
+
+// Zip a folder (recursive) from the owner's storage.
+export async function zipFolderResponse(
+  ownerId: string,
+  folder: { id: string; name: string; path: string },
+) {
+  const { zipSync } = await import("fflate");
+  const zipData: Record<string, Uint8Array> = {};
+  for (const { rel, content } of await collectFolderFiles(ownerId, folder)) {
+    zipData[rel] = content;
+  }
+  return new Response(zipSync(zipData), {
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": contentDisposition("attachment", `${folder.name}.zip`),
+    },
+  });
+}
+
+// Download file (or a folder, as a zip) the user owns or has been shared
 filesRoutes.get("/:id/download", async (c) => {
   const user = c.get("user");
-  const fileId = c.req.param("id");
+  const fileInfo = await getAccessibleItem(user.sub, c.req.param("id"));
 
-  // Check own files first
-  let files = await db`
-    SELECT id, name, path, mime_type, is_directory, user_id FROM files
-    WHERE id = ${fileId} AND user_id = ${user.sub}
-  `;
-
-  // If not own file, check shared access
-  if (files.length === 0) {
-    files = await db`
-      SELECT f.id, f.name, f.path, f.mime_type, f.is_directory, f.user_id FROM files f
-      WHERE f.id = ${fileId}
-      AND EXISTS (
-        WITH RECURSIVE parent_chain AS (
-          SELECT id, parent_id FROM files WHERE id = ${fileId}
-          UNION ALL
-          SELECT fi.id, fi.parent_id FROM files fi JOIN parent_chain pc ON fi.id = pc.parent_id
-        )
-        SELECT 1 FROM file_shares fs
-        JOIN parent_chain pc ON fs.file_id = pc.id
-        WHERE (
-          fs.shared_with_id = ${user.sub}
-          OR fs.shared_with_group_id IN (SELECT group_id FROM group_members WHERE user_id = ${user.sub})
-        )
-        AND (fs.expires_at IS NULL OR fs.expires_at > now())
-      )
-    `;
-  }
-
-  if (files.length === 0) {
+  if (!fileInfo) {
     return c.json({ error: "File not found" }, 404);
   }
 
-  const fileInfo = files[0];
-
-  // If it's a directory, zip it
+  // Contents live in the OWNER's storage, which differs from the caller for
+  // shared items
   if (fileInfo.is_directory) {
-    const { zipSync, strToU8 } = await import("fflate");
-
-    // Get all files recursively in this folder
-    const allFiles = await db`
-      WITH RECURSIVE folder_tree AS (
-        SELECT id, name, path, mime_type, size, is_directory, parent_id FROM files WHERE parent_id = ${fileId}
-        UNION ALL
-        SELECT f.id, f.name, f.path, f.mime_type, f.size, f.is_directory, f.parent_id
-        FROM files f JOIN folder_tree ft ON f.parent_id = ft.id
-      )
-      SELECT path, is_directory FROM folder_tree WHERE is_directory = false
-    `;
-
-    // Build zip data
-    const zipData: Record<string, Uint8Array> = {};
-    const basePath = fileInfo.path;
-
-    for (const file of allFiles) {
-      const content = storageReadFile(user.sub, file.path);
-      if (content) {
-        // Make path relative to the folder
-        const relativePath = file.path.startsWith(basePath + '/')
-          ? file.path.slice(basePath.length + 1)
-          : file.path;
-        zipData[relativePath] = new Uint8Array(content);
-      }
-    }
-
-    const zipped = zipSync(zipData);
-
-    return new Response(zipped, {
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${fileInfo.name}.zip"`,
-      },
-    });
+    return zipFolderResponse(fileInfo.user_id, fileInfo);
   }
 
-  // Regular file download
-  const content = storageReadFile(fileInfo.user_id || user.sub, fileInfo.path);
-
+  const content = storageReadFile(fileInfo.user_id, fileInfo.path);
   if (!content) {
     return c.json({ error: "File not found on disk" }, 404);
   }
@@ -336,7 +355,59 @@ filesRoutes.get("/:id/download", async (c) => {
   return new Response(content, {
     headers: {
       "Content-Type": fileInfo.mime_type,
-      "Content-Disposition": `attachment; filename="${fileInfo.name}"`,
+      "Content-Disposition": contentDisposition("attachment", fileInfo.name),
+    },
+  });
+});
+
+// Download several selected items as one zip (always a zip, even for 1 item).
+// Body: { ids: string[] }. Items must be the caller's own or shared with them;
+// folders are included recursively under their own folder name.
+filesRoutes.post("/download-zip", async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({}));
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const ids: string[] = Array.isArray(body.ids)
+    ? ([...new Set(body.ids.filter((x: unknown) => typeof x === "string" && UUID_RE.test(x)))] as string[])
+    : [];
+  if (ids.length === 0) return c.json({ error: "ids required" }, 400);
+  if (ids.length > 500) return c.json({ error: "Too many items selected (max 500)" }, 400);
+
+  const selected = [];
+  for (const id of ids) {
+    const item = await getAccessibleItem(user.sub, id);
+    if (item) selected.push(item);
+  }
+  if (selected.length === 0) return c.json({ error: "File not found" }, 404);
+
+  const { zipSync } = await import("fflate");
+  const zipData: Record<string, Uint8Array> = {};
+  // Keep entry names unique if two selected items share a name
+  const addEntry = (name: string, content: Uint8Array) => {
+    let entry = name;
+    for (let n = 2; entry in zipData; n++) {
+      const dot = name.lastIndexOf(".");
+      entry = dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+    }
+    zipData[entry] = content;
+  };
+
+  for (const item of selected) {
+    if (!item.is_directory) {
+      const content = storageReadFile(item.user_id, item.path);
+      if (content) addEntry(item.name, new Uint8Array(content));
+      continue;
+    }
+    for (const { rel, content } of await collectFolderFiles(item.user_id, item)) {
+      addEntry(`${item.name}/${rel}`, content);
+    }
+  }
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  return new Response(zipSync(zipData), {
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": contentDisposition("attachment", `Mammatus-${stamp}.zip`),
     },
   });
 });
@@ -565,6 +636,9 @@ filesRoutes.patch("/:id", async (c) => {
   if (files.length === 0) return c.json({ error: "Not found" }, 404);
 
   if (updates.name) {
+    const renameError = itemNameError(updates.name);
+    if (renameError) return c.json({ error: renameError }, 400);
+
     await db`UPDATE files SET name = ${updates.name}, updated_at = now() WHERE id = ${fileId}`;
     await logAudit(user.sub, 'rename', updates.name, null, `from: ${files[0].name}`);
   }

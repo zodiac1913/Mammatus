@@ -343,9 +343,9 @@ function renderRecentFiles(files) {
   el.innerHTML = recent
     .map(
       (f) => `
-    <div class="recent-file-item" ondblclick="${f.is_directory ? "" : `openFile('${f.id}', '${escapeAttr(f.name)}', '${f.mime_type}')`}">
+    <div class="recent-file-item" ondblclick="${f.is_directory ? "" : `openFile('${f.id}', ${jsArg(f.name)}, ${jsArg(f.mime_type)})`}">
       <span class="icon">${f.is_directory ? "📁" : getFileIcon(f.mime_type)}</span>
-      <span class="name">${f.name}</span>
+      <span class="name">${esc(f.name)}</span>
       <span class="meta">${timeAgo(f.updated_at)}</span>
     </div>
   `,
@@ -374,9 +374,9 @@ function renderBreadcrumb() {
   el.innerHTML = breadcrumb
     .map((item, i) => {
       if (i === breadcrumb.length - 1) {
-        return `<span>${item.name}</span>`;
+        return `<span>${esc(item.name)}</span>`;
       }
-      return `<a href="#" onclick="navigateBreadcrumb(${i})">${item.name}</a> /`;
+      return `<a href="#" onclick="navigateBreadcrumb(${i})">${esc(item.name)}</a> /`;
     })
     .join(" ");
 }
@@ -501,8 +501,26 @@ function getFileTypeLabel(file) {
   return "File";
 }
 
+// HTML-escape any value for use as text OR inside a quoted attribute.
+function esc(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// A value passed to a JS function from an inline handler: onclick="fn(${jsArg(x)})".
+// Gives a quoted JS string literal that is also HTML-attribute-safe. (escapeAttr
+// is NOT enough here: the browser decodes &#39; back to ' BEFORE running the JS,
+// so a name like  ');alert(1);//  would still break out of the string.)
+function jsArg(value) {
+  return esc(JSON.stringify(String(value ?? "")));
+}
+
 function escapeAttr(str) {
-  return str.replace(/&/g, '&amp;').replace(/'/g, '&#39;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/'/g, '&#39;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function renderFileTable(files) {
@@ -525,15 +543,15 @@ function renderFileTable(files) {
       <td class="col-check"><input type="checkbox" class="file-checkbox" data-id="${f.id}" aria-label="Select ${escapeAttr(f.name)}" onchange="updateBulkActionState()"></td>
       <td class="col-actions">
         <div class="file-actions-cell">
-          <button class="action-dropdown-btn" onclick="toggleFileMenu(event, '${f.id}', '${escapeAttr(f.name)}', '${f.mime_type}', ${f.is_directory})" title="Actions">
+          <button class="action-dropdown-btn" onclick="toggleFileMenu(event, '${f.id}', ${jsArg(f.name)}, ${jsArg(f.mime_type)}, ${f.is_directory ? 'true' : 'false'})" title="Actions">
             <i class="bi bi-arrow-down-square"></i>
           </button>
         </div>
       </td>
       <td class="col-name">
-        <div class="file-name-cell" ondblclick="${f.is_directory ? `openFolder('${f.id}', '${escapeAttr(f.name)}')` : `openFile('${f.id}', '${escapeAttr(f.name)}', '${f.mime_type}')`}">
+        <div class="file-name-cell" ondblclick="${f.is_directory ? `openFolder('${f.id}', ${jsArg(f.name)})` : `openFile('${f.id}', ${jsArg(f.name)}, ${jsArg(f.mime_type)})`}">
           <span class="file-icon">${f.is_directory ? (f.is_shared ? '<i class="bi bi-folder-symlink" style="color:#9b59b6"></i>' : '<i class="bi bi-folder-fill" style="color:#f0c040"></i>') : f.is_shared ? '<i class="bi bi-file-earmark-arrow-down" style="color:#9b59b6"></i>' : getFileIconHtml(f)}</span>
-          <span class="file-label">${f.name}</span>
+          <span class="file-label">${esc(f.name)}</span>
         </div>
       </td>
       <td class="col-type">${getFileTypeLabel(f)}</td>
@@ -655,9 +673,147 @@ async function bulkDelete() {
   showNotification(`${ids.length} item(s) deleted`, 'success');
 }
 
+// Download every selected item as one zip (even a single item).
+// First asks for the zip name (pre-filled with a generated one), then the
+// server builds the zip and we save the returned blob under that name.
 function bulkDownload() {
   const ids = getSelectedFileIds();
-  ids.forEach(id => downloadFile(id));
+  if (ids.length === 0) return;
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const generated = `Mammatus-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  showZipNameDialog(ids.length, generated, (name) => downloadZip(ids, name));
+}
+
+// Accessible name prompt: labelled dialog, focus moves in and comes back,
+// Enter downloads, Escape cancels.
+function showZipNameDialog(count, generated, onConfirm) {
+  document.getElementById("zip-name-modal")?.remove();
+  const opener = document.activeElement;
+  const modal = document.createElement("div");
+  modal.id = "zip-name-modal";
+  modal.className = "modal-overlay";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-labelledby", "zip-name-title");
+  modal.setAttribute("aria-describedby", "zip-name-help");
+  modal.innerHTML = `
+    <div class="modal-box">
+      <h2 id="zip-name-title"><i class="bi bi-file-earmark-zip" aria-hidden="true"></i> Download ${count} item(s) as zip</h2>
+      <label for="zip-name-input">Zip file name</label>
+      <div style="display:flex;align-items:center;gap:0.25rem">
+        <input type="text" id="zip-name-input" value="${escapeAttr(generated)}" aria-describedby="zip-name-help" style="flex:1">
+        <span aria-hidden="true">.zip</span>
+      </div>
+      <small id="zip-name-help" style="color:#ccc">Keep the generated name or type your own. ".zip" is added for you.</small>
+      <div style="display:flex;gap:0.5rem;margin-top:1rem">
+        <sml-reactive-button id="zip-name-ok" class="btn btn-MidnightBlue" data-icon="bi bi-download"
+          data-text="Download" title="Download: save the zip" aria-label="Download: save the zip"></sml-reactive-button>
+        <sml-reactive-button id="zip-name-cancel" class="btn btn-secondary" data-icon="bi bi-x-lg"
+          data-text="Cancel" title="Cancel: close without downloading" aria-label="Cancel: close without downloading"></sml-reactive-button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+
+  const input = modal.querySelector("#zip-name-input");
+  const close = () => {
+    modal.remove();
+    if (opener && typeof opener.focus === "function") opener.focus();
+  };
+  const confirm = () => {
+    const name = cleanZipName(input.value) || generated;
+    close();
+    onConfirm(`${name}.zip`);
+  };
+  modal.querySelector("#zip-name-ok").addEventListener("click", confirm);
+  modal.querySelector("#zip-name-cancel").addEventListener("click", close);
+  modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
+  modal.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "Enter" && e.target === input) { e.preventDefault(); confirm(); }
+  });
+  input.focus();
+  input.select();
+}
+
+// Strip characters that are invalid in file names (Windows is the strictest)
+// and a trailing ".zip" the user may have typed (we add it back once).
+function cleanZipName(raw) {
+  return String(raw || "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "")
+    .replace(/\.zip$/i, "")
+    .trim()
+    .replace(/[. ]+$/, "")
+    .slice(0, 200);
+}
+
+// File name from a Content-Disposition header (prefers the UTF-8 filename*).
+function filenameFromDisposition(header, fallback) {
+  if (!header) return fallback;
+  const star = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (star) {
+    try { return decodeURIComponent(star[1]); } catch { /* fall through */ }
+  }
+  return header.match(/filename="([^"]+)"/i)?.[1] || fallback;
+}
+
+// Download something that needs the Authorization header (window.open can't
+// send one). Shows progress while the server builds it and while it arrives,
+// then saves it. `name` overrides the server's file name; `label` is shown
+// in the progress bar.
+async function downloadAuthed(url, { method = 'GET', body, name, label } = {}) {
+  showUploadProgress(`Preparing ${label || name || 'download'}`, null);
+  try {
+    const headers = { Authorization: `Bearer ${token}` };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+
+    const finalName = name || filenameFromDisposition(res.headers.get('Content-Disposition'), 'download');
+    const total = Number(res.headers.get('Content-Length')) || 0;
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    let lastPct = -1;
+    showUploadProgress(`Downloading ${finalName}`, total ? 0 : null);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      if (total) {
+        const pct = Math.min(100, Math.round((received / total) * 100));
+        if (pct !== lastPct) { showUploadProgress(`Downloading ${finalName}`, pct); lastPct = pct; }
+      }
+    }
+    hideUploadProgress();
+    const blob = new Blob(chunks, { type: res.headers.get('Content-Type') || 'application/octet-stream' });
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = finalName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    showNotification(`Downloaded ${finalName}`, 'success');
+  } catch (err) {
+    hideUploadProgress();
+    showNotification(`Download failed: ${err.message}`, 'error');
+  }
+}
+
+function downloadZip(ids, name) {
+  return downloadAuthed(`${API}/api/files/download-zip`, {
+    method: 'POST',
+    body: { ids },
+    name,
+    label: `${name} (${ids.length} item(s))`,
+  });
 }
 
 function bulkMove() {
@@ -691,8 +847,8 @@ async function moveOrCopyBulk(fileIds) {
               <i class="bi bi-house"></i> Root (top level)
             </div>
             ${uniqueFolders.map(f => `
-              <div class="move-folder-item" data-id="${f.id}" data-path="${(f.path || f.name).toLowerCase()}" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
-                <i class="bi bi-folder-fill" style="color:#f0c040"></i> ${f.path || f.name}
+              <div class="move-folder-item" data-id="${f.id}" data-path="${esc((f.path || f.name).toLowerCase())}" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
+                <i class="bi bi-folder-fill" style="color:#f0c040"></i> ${esc(f.path || f.name)}
               </div>
             `).join('')}
           </div>
@@ -756,7 +912,7 @@ async function toggleTrash() {
                 .map(
                   (f) => `
                 <tr style="border-bottom:1px solid #2a2a2a">
-                  <td style="padding:0.5rem">${f.name}</td>
+                  <td style="padding:0.5rem">${esc(f.name)}</td>
                   <td style="padding:0.5rem;color:#888">${timeAgo(f.deleted_at)}</td>
                   <td style="padding:0.5rem">
                     <button onclick="restoreFromTrash('${f.id}')" style="font-size:0.8rem;padding:0.3rem 0.6rem">Restore</button>
@@ -988,7 +1144,7 @@ function openImageViewer(id, name) {
   const editorEl = document.getElementById("onlyoffice-editor");
   editorEl.innerHTML = `
     <div class="media-viewer">
-      <img src="${getViewUrl(id)}" alt="${name}" style="max-width:100%;max-height:100%;object-fit:contain;">
+      <img src="${getViewUrl(id)}" alt="${esc(name)}" style="max-width:100%;max-height:100%;object-fit:contain;">
     </div>
   `;
 }
@@ -1004,7 +1160,7 @@ function openAudioPlayer(id, name) {
     <div class="media-viewer">
       <div class="audio-player-container">
         <div class="audio-icon">🎵</div>
-        <h3>${name}</h3>
+        <h3>${esc(name)}</h3>
         <audio controls autoplay src="${getViewUrl(id)}" style="width:100%;max-width:500px;margin-top:1rem;">
           Your browser does not support the audio element.
         </audio>
@@ -1384,7 +1540,7 @@ async function uploadSingleFile(file, parentId) {
 function showNotification(message, type = "info") {
   const notif = document.createElement("div");
   notif.className = `notification notification-${type}`;
-  notif.innerHTML = `<span>${message}</span><button onclick="this.parentElement.remove()" aria-label="Dismiss">✕</button>`;
+  notif.innerHTML = `<span>${esc(message)}</span><button onclick="this.parentElement.remove()" aria-label="Dismiss">✕</button>`;
 
   let container = document.getElementById("notification-container");
   if (!container) {
@@ -1409,8 +1565,8 @@ function showUploadProgress(filename, percent) {
     bar.className = "upload-progress";
     bar.innerHTML = `
       <div class="upload-progress-info">
-        <span class="upload-progress-name"></span>
-        <span class="upload-progress-pct"></span>
+        <span class="upload-progress-name" role="status" aria-live="polite"></span>
+        <span class="upload-progress-pct" aria-hidden="true"></span>
       </div>
       <div class="upload-progress-track"><div class="upload-progress-fill"></div></div>
     `;
@@ -1418,8 +1574,11 @@ function showUploadProgress(filename, percent) {
   }
   bar.style.display = "";
   bar.querySelector(".upload-progress-name").textContent = filename;
-  bar.querySelector(".upload-progress-pct").textContent = `${percent}%`;
-  bar.querySelector(".upload-progress-fill").style.width = `${percent}%`;
+  // percent === null: busy with no measurable progress (e.g. server building a zip)
+  bar.querySelector(".upload-progress-pct").textContent = percent === null ? "Working…" : `${percent}%`;
+  const fill = bar.querySelector(".upload-progress-fill");
+  fill.style.width = percent === null ? "100%" : `${percent}%`;
+  fill.classList.toggle("upload-progress-busy", percent === null);
 }
 
 function hideUploadProgress() {
@@ -1512,8 +1671,8 @@ function renderUsersList(users) {
       (u) => `
     <div class="user-row">
       <div class="user-info-admin">
-        <strong>${u.username}</strong>
-        <span class="user-email">${u.email}</span>
+        <strong>${esc(u.username)}</strong>
+        <span class="user-email">${esc(u.email)}</span>
       </div>
       <div class="badges">
         ${u.is_admin ? '<span class="badge admin">Admin</span>' : ""}
@@ -1525,7 +1684,7 @@ function renderUsersList(users) {
             ? `
           <button onclick="toggleUserActive('${u.id}', ${!u.is_active})">${u.is_active ? "Deactivate" : "Activate"}</button>
           <button onclick="toggleUserAdmin('${u.id}', ${!u.is_admin})">${u.is_admin ? "Remove Admin" : "Make Admin"}</button>
-          <button onclick="resetUserPassword('${u.id}', '${u.username}')">Reset Password</button>
+          <button onclick="resetUserPassword('${u.id}', ${jsArg(u.username)})">Reset Password</button>
           <button onclick="deleteUser('${u.id}')">Delete</button>
         `
             : "(you)"
@@ -1626,16 +1785,16 @@ function renderGroupsList(groups) {
       (g) => `
     <div class="admin-section" style="padding:1rem;margin-bottom:0.75rem">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
-        <strong>${g.name}</strong>
+        <strong>${esc(g.name)}</strong>
         <span style="color:#888;font-size:0.8rem">${g.member_count} members</span>
       </div>
-      ${g.description ? `<p style="color:#888;font-size:0.85rem;margin-bottom:0.5rem">${g.description}</p>` : ""}
+      ${g.description ? `<p style="color:#888;font-size:0.85rem;margin-bottom:0.5rem">${esc(g.description)}</p>` : ""}
       <div style="display:flex;gap:0.5rem;margin-bottom:0.5rem">
         <label for="add-member-${g.id}" class="sr-only">Add username to ${escapeAttr(g.name)}</label>
         <input type="text" id="add-member-${g.id}" placeholder="Add username" style="flex:1;padding:0.3rem 0.5rem;font-size:0.85rem">
         <button onclick="addGroupMember('${g.id}')" style="padding:0.3rem 0.6rem;font-size:0.8rem">Add</button>
-        <button onclick="viewGroupMembers('${g.id}', '${g.name}')" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#333">Members</button>
-        <button onclick="viewGroupShares('${g.id}', '${g.name}')" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#2d6b3f">Shares</button>
+        <button onclick="viewGroupMembers('${g.id}', ${jsArg(g.name)})" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#333">Members</button>
+        <button onclick="viewGroupShares('${g.id}', ${jsArg(g.name)})" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#2d6b3f">Shares</button>
         <button onclick="deleteGroup('${g.id}')" style="padding:0.3rem 0.6rem;font-size:0.8rem;background:#c0392b">Delete</button>
       </div>
     </div>
@@ -1682,7 +1841,7 @@ async function viewGroupMembers(groupId, groupName) {
     const html = `
       <div class="modal-overlay" id="members-modal" onclick="if(event.target===this)this.remove()">
         <div class="modal-box" style="min-width:400px">
-          <h2><i class="bi bi-people"></i> ${groupName} Members</h2>
+          <h2><i class="bi bi-people"></i> ${esc(groupName)} Members</h2>
           ${
             members.length === 0
               ? '<p style="color:#888">No members yet</p>'
@@ -1692,8 +1851,8 @@ async function viewGroupMembers(groupId, groupName) {
                 .map(
                   (m) => `
                 <tr style="border-bottom:1px solid #2a2a2a">
-                  <td style="padding:0.5rem"><strong>${m.username}</strong></td>
-                  <td style="padding:0.5rem;color:#888">${m.email}</td>
+                  <td style="padding:0.5rem"><strong>${esc(m.username)}</strong></td>
+                  <td style="padding:0.5rem;color:#888">${esc(m.email)}</td>
                   <td style="padding:0.5rem">
                     <button onclick="removeGroupMember('${groupId}', '${m.id}')" style="font-size:0.8rem;padding:0.2rem 0.5rem;background:#c0392b">Remove</button>
                   </td>
@@ -1746,7 +1905,7 @@ async function viewGroupShares(groupId, groupName) {
     const html = `
       <div class="modal-overlay" id="group-shares-modal" onclick="if(event.target===this)this.remove()">
         <div class="modal-box" style="min-width:450px">
-          <h2><i class="bi bi-share"></i> ${groupName} Shares</h2>
+          <h2><i class="bi bi-share"></i> ${esc(groupName)} Shares</h2>
           ${shares.length === 0 ? '<p style="color:#888">No files shared with this group yet</p>' : `
             <table style="width:100%;border-collapse:collapse">
               <tr style="color:#888;font-size:0.8rem;border-bottom:1px solid #2a2a2a">
@@ -1758,9 +1917,9 @@ async function viewGroupShares(groupId, groupName) {
                 <tr style="border-bottom:1px solid #2a2a2a">
                   <td style="padding:0.5rem">
                     <i class="bi ${s.is_directory ? 'bi-folder-fill' : 'bi-file-earmark'}" style="color:${s.is_directory ? '#f0c040' : '#888'}"></i>
-                    ${s.file_name}
+                    ${esc(s.file_name)}
                   </td>
-                  <td style="padding:0.5rem;color:#888">${s.permission}</td>
+                  <td style="padding:0.5rem;color:#888">${esc(s.permission)}</td>
                   <td style="padding:0.5rem">
                     <button onclick="removeGroupShare('${s.share_id}')" style="font-size:0.8rem;padding:0.2rem 0.5rem;background:#c0392b">Remove</button>
                   </td>
@@ -1893,10 +2052,10 @@ async function showFileDetails(fileId) {
         <div class="modal-box" style="min-width:400px">
           <h2><i class="bi bi-info-circle"></i> File Details</h2>
           <table style="width:100%;border-collapse:collapse">
-            <tr><td style="padding:0.5rem;color:#888">Name</td><td style="padding:0.5rem">${f.name}</td></tr>
-            <tr><td style="padding:0.5rem;color:#888">Type</td><td style="padding:0.5rem">${f.mime_type || (f.is_directory ? "Folder" : "Unknown")}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Name</td><td style="padding:0.5rem">${esc(f.name)}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Type</td><td style="padding:0.5rem">${esc(f.mime_type || (f.is_directory ? "Folder" : "Unknown"))}</td></tr>
             <tr><td style="padding:0.5rem;color:#888">Size</td><td style="padding:0.5rem">${f.is_directory ? "Folder" : formatSize(f.size)}</td></tr>
-            <tr><td style="padding:0.5rem;color:#888">Path</td><td style="padding:0.5rem;word-break:break-all">${f.path}</td></tr>
+            <tr><td style="padding:0.5rem;color:#888">Path</td><td style="padding:0.5rem;word-break:break-all">${esc(f.path)}</td></tr>
             <tr><td style="padding:0.5rem;color:#888">Created</td><td style="padding:0.5rem">${new Date(f.created_at).toLocaleString()}</td></tr>
             <tr><td style="padding:0.5rem;color:#888">Modified</td><td style="padding:0.5rem">${new Date(f.updated_at).toLocaleString()}</td></tr>
           </table>
@@ -1947,8 +2106,8 @@ async function moveOrCopy(fileId) {
               <i class="bi bi-house"></i> Root (top level)
             </div>
             ${uniqueFolders.map(f => `
-              <div class="move-folder-item" data-id="${f.id}" data-path="${(f.path || f.name).toLowerCase()}" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
-                <i class="bi bi-folder-fill" style="color:#f0c040"></i> ${f.path || f.name}
+              <div class="move-folder-item" data-id="${f.id}" data-path="${esc((f.path || f.name).toLowerCase())}" onclick="selectMoveFolder(this)" style="padding:0.5rem 0.75rem;cursor:pointer;border-bottom:1px solid #222">
+                <i class="bi bi-folder-fill" style="color:#f0c040"></i> ${esc(f.path || f.name)}
               </div>
             `).join('')}
           </div>
@@ -2171,8 +2330,8 @@ function renderPublicBreadcrumb() {
   const el = document.getElementById("public-breadcrumb");
   el.innerHTML = publicBreadcrumb
     .map((item, i) => {
-      if (i === publicBreadcrumb.length - 1) return `<span>${item.name}</span>`;
-      return `<a href="#" onclick="navigatePublicBreadcrumb(${i})">${item.name}</a> /`;
+      if (i === publicBreadcrumb.length - 1) return `<span>${esc(item.name)}</span>`;
+      return `<a href="#" onclick="navigatePublicBreadcrumb(${i})">${esc(item.name)}</a> /`;
     })
     .join(" ");
 }
@@ -2194,17 +2353,17 @@ function renderPublicFiles(files) {
       (f) => `
     <tr>
       <td class="col-name">
-        <div class="file-name-cell" ondblclick="${f.is_directory ? `openPublicFolder('${f.id}', '${f.name}')` : `downloadPublicFile('${f.id}')`}">
+        <div class="file-name-cell" ondblclick="${f.is_directory ? `openPublicFolder('${f.id}', ${jsArg(f.name)})` : `downloadPublicFile('${f.id}')`}">
           <span class="file-icon">${f.is_directory ? '<i class="bi bi-folder-fill" style="color:#f0c040"></i>' : getFileIconHtml(f)}</span>
-          <span class="file-label">${f.name}</span>
+          <span class="file-label">${esc(f.name)}</span>
         </div>
       </td>
       <td class="col-type">${f.is_directory ? "Folder" : getFileTypeLabel(f)}</td>
       <td class="col-size">${f.is_directory ? (f.folder_size ? formatSize(f.folder_size) : "—") : formatSize(f.size)}</td>
-      <td class="col-modified">${f.uploaded_by}</td>
+      <td class="col-modified">${esc(f.uploaded_by)}</td>
       <td class="col-actions">
         <div class="file-actions-cell">
-          ${!f.is_directory ? `<button onclick="downloadPublicFile('${f.id}')" title="Download"><i class="bi bi-download"></i></button>` : ""}
+          <button onclick="downloadPublicFile('${f.id}')" title="${f.is_directory ? 'Download folder as zip' : 'Download'}" aria-label="${f.is_directory ? 'Download folder as zip' : 'Download'}: ${escapeAttr(f.name)}"><i class="bi bi-download" aria-hidden="true"></i></button>
           <button onclick="deletePublicItem('${f.id}')" title="Delete"><i class="bi bi-trash3"></i></button>
         </div>
       </td>
@@ -2220,8 +2379,10 @@ function openPublicFolder(id, name) {
   loadPublicFiles();
 }
 
+// Public downloads need the auth header, so they can't use window.open.
+// Folders come back from the server as a zip.
 function downloadPublicFile(id) {
-  window.open(`${API}/api/public/${id}/download`, "_blank");
+  return downloadAuthed(`${API}/api/public/${id}/download`);
 }
 
 async function deletePublicItem(id) {
@@ -2300,9 +2461,9 @@ function renderSharedFiles(sharedWithMe, myShares) {
       .map(
         (s) => `
       <tr>
-        <td class="col-name"><span class="file-label">${s.file_name}</span></td>
-        <td class="col-type">${s.permission}</td>
-        <td class="col-size">${s.shared_with || s.shared_with_group || "Public link"}</td>
+        <td class="col-name"><span class="file-label">${esc(s.file_name)}</span></td>
+        <td class="col-type">${esc(s.permission)}</td>
+        <td class="col-size">${esc(s.shared_with || s.shared_with_group || "Public link")}</td>
         <td class="col-modified">${s.share_token ? '<i class="bi bi-link-45deg"></i> Link' : s.shared_with ? '<i class="bi bi-person"></i> User' : '<i class="bi bi-people"></i> Group'}</td>
         <td class="col-actions">
           <div class="file-actions-cell">
@@ -2325,12 +2486,12 @@ function renderSharedFiles(sharedWithMe, myShares) {
         <td class="col-name">
           <div class="file-name-cell">
             <span class="file-icon"><i class="bi bi-file-earmark-arrow-down" style="color:#9b59b6"></i></span>
-            <span class="file-label">${s.file_name}</span>
+            <span class="file-label">${esc(s.file_name)}</span>
           </div>
         </td>
-        <td class="col-type">${s.permission}</td>
+        <td class="col-type">${esc(s.permission)}</td>
         <td class="col-size">${formatSize(s.size)}</td>
-        <td class="col-modified">${s.owner}</td>
+        <td class="col-modified">${esc(s.owner)}</td>
         <td class="col-actions">
           <div class="file-actions-cell">
             <button onclick="downloadSharedFile('${s.file_id}')" title="Download"><i class="bi bi-download"></i></button>
@@ -2459,7 +2620,7 @@ async function loadCalendar() {
       embedUrl = `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(cal)}&ctz=America/New_York&mode=AGENDA&showTitle=0&showNav=1&showPrint=0&showTabs=0&showCalendars=0`;
     }
 
-    widget.innerHTML = `<iframe src="${embedUrl}" title="Your Google Calendar agenda" style="width:100%;height:300px;border:none;border-radius:8px" frameborder="0"></iframe>`;
+    widget.innerHTML = `<iframe src="${esc(embedUrl)}" title="Your Google Calendar agenda" style="width:100%;height:300px;border:none;border-radius:8px" frameborder="0"></iframe>`;
   } catch (err) {}
 }
 
@@ -2483,11 +2644,11 @@ async function loadAnnouncements() {
     list.innerHTML = data.announcements.map(a => `
       <div style="padding:0.75rem;margin-bottom:0.5rem;background:${a.is_read ? 'transparent' : 'rgba(74,158,255,0.05)'};border:1px solid ${a.is_read ? '#2a2a2a' : '#4a9eff33'};border-radius:8px">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <strong>${a.title}</strong>
+          <strong>${esc(a.title)}</strong>
           ${!a.is_read ? `<button onclick="markAnnouncementRead('${a.id}')" style="font-size:0.7rem;padding:0.2rem 0.4rem;background:#333">Dismiss</button>` : ''}
         </div>
-        <p style="margin:0.3rem 0;font-size:0.85rem;color:#ccc">${a.content}</p>
-        <small style="color:#666">${a.author} · ${timeAgo(a.created_at)}</small>
+        <p style="margin:0.3rem 0;font-size:0.85rem;color:#ccc">${esc(a.content)}</p>
+        <small style="color:#666">${esc(a.author)} · ${timeAgo(a.created_at)}</small>
       </div>
     `).join('');
 
@@ -2632,7 +2793,7 @@ async function loadChat() {
       .map(
         (m) => `
       <div style="margin-bottom:0.5rem">
-        <strong style="color:#4a9eff">${m.username}</strong>
+        <strong style="color:#4a9eff">${esc(m.username)}</strong>
         <span style="color:#666;font-size:0.75rem;margin-left:0.5rem">${timeAgo(m.created_at)}</span>
         <div style="font-size:0.9rem">${escapeHtml(m.content)}</div>
       </div>
