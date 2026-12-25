@@ -4,7 +4,6 @@ import {
   hashPassword,
   verifyPassword,
   createToken,
-  getSetting,
 } from "../utils/auth";
 import { authMiddleware } from "../middleware/auth";
 import { storageMkdir } from "../storage/ffi";
@@ -13,7 +12,7 @@ export const authRoutes = new Hono();
 
 // Register - first user becomes admin
 authRoutes.post("/register", async (c) => {
-  const { email, username, password } = await c.req.json();
+  const { email, username, password, initialSetup } = await c.req.json();
 
   if (!email || !username || !password) {
     return c.json({ error: "Email, username, and password are required" }, 400);
@@ -38,33 +37,42 @@ authRoutes.post("/register", async (c) => {
     return c.json({ error: "Username can only contain letters, numbers, dashes, and underscores" }, 400);
   }
 
-  // Check if this is the first user
-  const userCount = await db`SELECT COUNT(*) as count FROM users`;
-  const isFirstUser = parseInt(userCount[0].count) === 0;
+  const result = await db.begin(async (sql) => {
+    // Serialize first-user checks with all user inserts, including admin-created users.
+    await sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`;
+    const userCount = await sql`SELECT COUNT(*) as count FROM users`;
+    const isFirstUser = parseInt(userCount[0].count) === 0;
 
-  // If not first user, check if registration is allowed
-  if (!isFirstUser) {
-    const allowReg = await getSetting("allow_registration");
-    if (allowReg !== "true") {
-      return c.json({ error: "Registration is currently closed" }, 403);
+    if (!isFirstUser) {
+      if (initialSetup === true) {
+        return { error: "Administrator setup is already complete. Refresh the page to sign in.", status: 403 as const };
+      }
+      const settings = await sql`SELECT value FROM settings WHERE key = 'allow_registration'`;
+      if (settings[0]?.value !== "true") {
+        return { error: "Registration is currently closed", status: 403 as const };
+      }
     }
+
+    const existing = await sql`
+      SELECT id FROM users WHERE email = ${email} OR username = ${username}
+    `;
+    if (existing.length > 0) {
+      return { error: "Email or username already taken", status: 409 as const };
+    }
+
+    const passwordHash = await hashPassword(password);
+    const [user] = await sql`
+      INSERT INTO users (email, username, password_hash, is_admin)
+      VALUES (${email}, ${username}, ${passwordHash}, ${isFirstUser})
+      RETURNING id, email, username, is_admin
+    `;
+    return { user };
+  });
+
+  if ("error" in result) {
+    return c.json({ error: result.error }, result.status);
   }
-
-  // Check for existing user
-  const existing = await db`
-    SELECT id FROM users WHERE email = ${email} OR username = ${username}
-  `;
-  if (existing.length > 0) {
-    return c.json({ error: "Email or username already taken" }, 409);
-  }
-
-  const passwordHash = await hashPassword(password);
-
-  const [user] = await db`
-    INSERT INTO users (email, username, password_hash, is_admin)
-    VALUES (${email}, ${username}, ${passwordHash}, ${isFirstUser})
-    RETURNING id, email, username, is_admin
-  `;
+  const { user } = result;
 
   // Create user's root storage directory
   try {

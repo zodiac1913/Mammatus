@@ -15,6 +15,7 @@ import { chunkedUploadRoutes } from "./routes/chunked-upload";
 import { syncRoutes } from "./routes/sync";
 import { groupsRoutes } from "./routes/groups";
 import { announcementsRoutes } from "./routes/announcements";
+import { lightningRoutes } from "./routes/lightning";
 import { db } from "./db/client";
 import { runMigrations } from "./db/migrate";
 import { storageInit, UnsafePathError } from "./storage/ffi";
@@ -76,62 +77,7 @@ app.route("/api/sync", syncRoutes);
 app.route("/api/groups", groupsRoutes);
 app.route("/api/announcements", announcementsRoutes);
 
-// Lightning download routes (explicit, bypasses catch-all)
-app.get("/lightning-linux.tar.gz", async (c) => {
-  const file = Bun.file(`${import.meta.dir}/../public/lightning-linux.tar.gz`);
-  if (await file.exists()) {
-    return new Response(file, {
-      headers: {
-        "Content-Type": "application/gzip",
-        "Content-Disposition": 'attachment; filename="lightning-linux.tar.gz"',
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-      },
-    });
-  }
-  return c.json({ error: "File not available yet" }, 404);
-});
-
-app.get("/lightning-linux-install.sh", async (c) => {
-  const file = Bun.file(`${import.meta.dir}/../public/lightning-linux-install.sh`);
-  if (await file.exists()) {
-    return new Response(file, {
-      headers: {
-        "Content-Type": "application/x-sh",
-        "Content-Disposition": 'attachment; filename="lightning-linux-install.sh"',
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-      },
-    });
-  }
-  return c.json({ error: "File not available yet" }, 404);
-});
-
-app.get("/lightning-windows.zip", async (c) => {
-  const file = Bun.file(`${import.meta.dir}/../public/lightning-windows.zip`);
-  if (await file.exists()) {
-    return new Response(file, {
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": 'attachment; filename="lightning-windows.zip"',
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-      },
-    });
-  }
-  return c.json({ error: "File not available yet" }, 404);
-});
-
-app.get("/lightning.apk", async (c) => {
-  const file = Bun.file(`${import.meta.dir}/../public/lightning.apk`);
-  if (await file.exists()) {
-    return new Response(file, {
-      headers: {
-        "Content-Type": "application/vnd.android.package-archive",
-        "Content-Disposition": 'attachment; filename="lightning.apk"',
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-      },
-    });
-  }
-  return c.json({ error: "File not available yet" }, 404);
-});
+app.route("/", lightningRoutes);
 
 // List background images from the assets folder (auto-detects any image dropped in)
 app.get("/api/backgrounds", async (c) => {
@@ -183,21 +129,21 @@ async function serveIndexHtml() {
   const { getSetting } = await import("./utils/auth");
   let html = await Bun.file(`${import.meta.dir}/../public/index.html`).text();
 
-  // Decide whether the "Create an account" link should show.
-  // Registration is open if there are no users yet (first-user setup) OR the
-  // allow_registration setting is "true".
-  let registrationOpen = false;
-  try {
-    const userCount = await db`SELECT COUNT(*) as count FROM users`;
-    const isFirstUser = parseInt(userCount[0].count) === 0;
-    registrationOpen = isFirstUser || (await getSetting("allow_registration")) === "true";
-  } catch {
-    registrationOpen = false;
-  }
+  const userCount = await db`SELECT COUNT(*) as count FROM users`;
+  const isFirstUser = parseInt(userCount[0].count) === 0;
+  const registrationOpen = isFirstUser || (await getSetting("allow_registration")) === "true";
 
+  html = html.replaceAll("__INITIAL_SETUP__", String(isFirstUser));
+  html = html.replaceAll("__LOGIN_DISPLAY__", isFirstUser ? "none" : "");
+  html = html.replaceAll("__REGISTER_FORM_DISPLAY__", isFirstUser ? "" : "none");
+  html = html.replaceAll("__REGISTER_HEADING__", isFirstUser ? "Create Administrator Account" : "Create Account");
+  html = html.replaceAll("__LOGIN_LINK_DISPLAY__", isFirstUser ? "none" : "");
   html = html.replaceAll("__REGISTRATION_DISPLAY__", registrationOpen ? "" : "none");
 
-  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  return new Response(html, { headers: {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+  } });
 }
 
 // A name/path that would escape the user's storage area -> clean 400 (the

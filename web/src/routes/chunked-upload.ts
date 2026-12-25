@@ -59,6 +59,7 @@ async function resolveOrCreateParents(userId: string, relativePath: string): Pro
 chunkedUploadRoutes.post("/", async (c) => {
   const user = c.get("user");
   const filename = c.req.header("x-file-name");
+  const uploadSource = c.req.header("x-upload-source");
   const chunkIndex = Number(c.req.header("x-chunk-index"));
   const totalChunks = Number(c.req.header("x-total-chunks"));
   const parentId = c.req.header("x-parent-id") || null;
@@ -176,7 +177,7 @@ chunkedUploadRoutes.post("/", async (c) => {
         resolvedParentId = await resolveOrCreateParents(user.sub, sanitizedRelPath);
         filePath = sanitizedRelPath;
       }
-    } else if (!parentId) {
+    } else if (!parentId && !relativePath && uploadSource !== "web") {
       // GUARD: No parent_id and no relative path with folders.
       // This is an old Lightning client trying to dump files at root.
       // Block it — write to disk only, do NOT create a root-level DB record.

@@ -57,6 +57,7 @@ RUN mkdir -p /app/web/lib && cp /app/lib/libmammatus_storage.so /app/web/lib/
 
 # Startup script
 COPY docker/start-collabora.sh /mammatus-start.sh
+COPY docker/init-jwt-secret.sh /mammatus-init-jwt-secret.sh
 RUN chmod +x /mammatus-start.sh
 
 # Nginx config for Collabora proxy

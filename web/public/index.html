@@ -82,13 +82,13 @@
     <!-- The page's only <h1>. Text and focus are managed by setView() in app.js. -->
     <h1 id="view-title" class="visually-hidden" tabindex="-1">Sign in</h1>
     <!-- Auth Screen -->
-    <div id="auth-screen" class="screen">
+    <div id="auth-screen" class="screen" data-initial-setup="__INITIAL_SETUP__">
       <div class="auth-container">
         <div class="auth-logo bg-dark bg-opacity-50 shadow-lg rounded-2"
             aria-label="Mammatus Login" title="Mammatus Login"><img src="pics/MammatusIcon.png" alt="" aria-hidden="true" style="height:1em;width:auto;vertical-align:-0.15em"> Mammatus</div>
         <p class="subtitle bg-dark shadow-lg rounded-4">Your cloud, your rules.</p>
 
-        <div id="login-form" class="form-section" role="form" aria-label="Sign in form">
+        <div id="login-form" class="form-section" style="display:__LOGIN_DISPLAY__" role="form" aria-label="Sign in form">
           <h2>Sign In</h2>
           <div>
             <label for="login-email" class="sr-only">* Email or username</label>
@@ -113,8 +113,8 @@
           </p>
         </div>
 
-        <div id="register-form" class="form-section" style="display:none" role="form" aria-label="Create account form">
-          <h2>Create Account</h2>
+        <div id="register-form" class="form-section" style="display:__REGISTER_FORM_DISPLAY__" role="form" aria-label="Create account form">
+          <h2>__REGISTER_HEADING__</h2>
           <div>
             <label for="reg-username" class="sr-only">Username</label>
             <input type="text" id="reg-username" placeholder="Username" required aria-label="Username" autocomplete="username"
@@ -129,7 +129,7 @@
               title="Create your account" data-icon="bi bi-person-plus-fill"
               data-text="Create Account" class="btn btn-MidnightBlue"></sml-reactive-button>
           </div>
-          <p class="switch-link">
+          <p class="switch-link" style="display:__LOGIN_LINK_DISPLAY__">
             <a href="#" onclick="showLogin()" role="button">Already have an account?</a>
           </p>
         </div>

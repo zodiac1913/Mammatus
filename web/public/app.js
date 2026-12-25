@@ -80,7 +80,9 @@ async function api(path, options = {}) {
 // ============================================================
 
 const VIEW_TITLES = {
-  auth: "Sign in",
+  auth: document.getElementById("auth-screen").dataset.initialSetup === "true"
+    ? "Create administrator account"
+    : "Sign in",
   dashboard: "Dashboard",
   files: "Files",
   public: "Public files",
@@ -236,6 +238,7 @@ async function handleRegister() {
   const username = document.getElementById("reg-username").value.trim();
   const email = document.getElementById("reg-email").value.trim();
   const password = document.getElementById("reg-password").value;
+  const initialSetup = document.getElementById("auth-screen").dataset.initialSetup === "true";
 
   if (!username || !email || !password) {
     showAuthError("Please fill in username, email, and password.");
@@ -249,11 +252,15 @@ async function handleRegister() {
   try {
     const data = await api("/api/auth/register", {
       method: "POST",
-      body: { username, email, password },
+      body: { username, email, password, initialSetup },
     });
     token = data.token;
     currentUser = data.user;
     localStorage.setItem("mammatus_token", token);
+    if (initialSetup) {
+      location.reload();
+      return;
+    }
     showApp();
   } catch (err) {
     showAuthError(err.message);
@@ -1508,6 +1515,7 @@ async function uploadSingleFile(file, parentId) {
         headers: {
           Authorization: `Bearer ${token}`,
           "x-file-name": file.name,
+          "x-upload-source": "web",
           "x-chunk-index": String(i),
           "x-total-chunks": String(totalChunks),
           "x-parent-id": parentId || "",
@@ -1520,6 +1528,13 @@ async function uploadSingleFile(file, parentId) {
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.error || `Chunk ${i} failed (${res.status})`);
+      }
+
+      const result = await res.json();
+      if (result.warning) {
+        hideUploadProgress();
+        showNotification(result.warning, "error");
+        return;
       }
 
       const pct = Math.round(((i + 1) / totalChunks) * 100);
@@ -2901,41 +2916,11 @@ document.head.appendChild(popupStyles);
 // Lightning Download Modal
 // ============================================================
 function showLightningDownload() {
-  // Detect platform
-  const ua = navigator.userAgent.toLowerCase();
-  const isWindows = ua.includes('win');
-  const isLinux = ua.includes('linux');
-  const isMac = ua.includes('mac');
-  const isAndroid = ua.includes('android');
-
   const html = `
     <div class="modal-overlay" id="lightning-modal" onclick="if(event.target===this)this.remove()">
       <div class="modal-box" style="text-align:center;min-width:350px">
         <h2><i class="bi bi-lightning-charge-fill" style="color:#f0c040"></i> Lightning Sync</h2>
-        <p style="color:#888;margin-bottom:1.5rem">Download Lightning to sync your files and folders to your device.</p>
-        <div style="display:flex;flex-direction:column;gap:0.75rem">
-          <a href="/lightning.apk" download style="display:flex;align-items:center;justify-content:center;gap:0.5rem;padding:0.75rem 1rem;background:${isAndroid ? '#1a3a1a' : '#1a1a2e'};border:1px solid ${isAndroid ? '#27ae60' : '#2a2a2a'};border-radius:8px;color:#fff;text-decoration:none;" onclick="setTimeout(()=>document.getElementById('lightning-modal').remove(),500)">
-            <i class="bi bi-phone"></i><span>Android</span>${isAndroid ? '<span style="font-size:0.7rem;background:#27ae60;padding:0.1rem 0.4rem;border-radius:4px;margin-left:0.5rem">Detected</span>' : ''}
-          </a>
-          <a href="#" style="display:flex;align-items:center;justify-content:center;gap:0.5rem;padding:0.75rem 1rem;background:#1a1a2e;border:1px solid #2a2a2a;border-radius:8px;color:#666;text-decoration:none;pointer-events:none;">
-            <i class="bi bi-apple"></i><span>iOS</span><span style="font-size:0.7rem;color:#666;margin-left:auto">Coming soon</span>
-          </a>
-          <a href="/lightning-windows.zip" download style="display:flex;align-items:center;justify-content:center;gap:0.5rem;padding:0.75rem 1rem;background:${isWindows ? '#1a3a5a' : '#1a1a2e'};border:1px solid ${isWindows ? '#2980b9' : '#2a2a2a'};border-radius:8px;color:#fff;text-decoration:none;" onclick="setTimeout(()=>document.getElementById('lightning-modal').remove(),500)">
-            <i class="bi bi-windows"></i><span>Windows</span>${isWindows ? '<span style="font-size:0.7rem;background:#2980b9;padding:0.1rem 0.4rem;border-radius:4px;margin-left:0.5rem">Detected</span>' : ''}
-          </a>
-          <a href="#" style="display:flex;align-items:center;justify-content:center;gap:0.5rem;padding:0.75rem 1rem;background:#1a1a2e;border:1px solid #2a2a2a;border-radius:8px;color:#666;text-decoration:none;pointer-events:none;">
-            <i class="bi bi-apple"></i><span>macOS</span><span style="font-size:0.7rem;color:#666;margin-left:auto">Coming soon</span>
-          </a>
-          <div style="display:flex;flex-direction:column;gap:0.5rem;padding:0.75rem 1rem;background:${isLinux ? '#1a2e1a' : '#1a1a2e'};border:1px solid ${isLinux ? '#27ae60' : '#2a2a2a'};border-radius:8px;">
-            <div style="display:flex;align-items:center;justify-content:center;gap:0.5rem;color:#fff;">
-              <i class="bi bi-ubuntu"></i><span>Linux</span>${isLinux ? '<span style="font-size:0.7rem;background:#27ae60;padding:0.1rem 0.4rem;border-radius:4px;margin-left:0.5rem">Detected</span>' : ''}
-            </div>
-            <div style="display:flex;gap:0.5rem;justify-content:center;margin-top:0.25rem">
-              <a href="/lightning-linux.tar.gz" download style="color:#4a9eff;text-decoration:none;font-size:0.85rem;padding:0.3rem 0.6rem;border:1px solid #4a9eff;border-radius:6px;">📦 tar.gz</a>
-              <a href="/lightning-linux-install.sh" download style="color:#27ae60;text-decoration:none;font-size:0.85rem;padding:0.3rem 0.6rem;border:1px solid #27ae60;border-radius:6px;">🚀 install.sh</a>
-            </div>
-          </div>
-        </div>
+        <p style="color:#888;margin-bottom:1.5rem">Coming Soon</p>
         <button onclick="document.getElementById('lightning-modal').remove()" style="margin-top:1.5rem;background:#333">Close</button>
       </div>
     </div>

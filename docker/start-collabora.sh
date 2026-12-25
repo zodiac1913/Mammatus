@@ -3,9 +3,9 @@ set -e
 
 echo "🌩️  Mammatus Cloud starting..."
 
-export JWT_SECRET="${JWT_SECRET:-please-change-this-secret}"
-
 mkdir -p /data
+source /mammatus-init-jwt-secret.sh
+initialize_jwt_secret /data
 
 # ============================================================
 # PostgreSQL
@@ -70,7 +70,12 @@ trap shutdown TERM INT
 echo "Starting Collabora..."
 
 # These are the env vars the Collabora Docker image respects:
-export aliasgroup1="https://mama.dirtsailor.org,http://localhost:3000"
+if [ -n "${COLLABORA_WOPI_HOST:-}" ]; then
+  export aliasgroup1="$COLLABORA_WOPI_HOST"
+else
+  unset aliasgroup1
+  echo "COLLABORA_WOPI_HOST is not set; Collabora will accept its first WOPI host."
+fi
 export extra_params="--o:ssl.enable=false --o:ssl.termination=true --o:net.proto=IPv4 --o:logging.level=warning"
 export DONT_GEN_SSL_CERT="true"
 
@@ -79,7 +84,7 @@ export DONT_GEN_SSL_CERT="true"
 chown -R cool:cool /opt/cool /etc/coolwsd
 mkdir -p /var/log/coolwsd && chown cool:cool /var/log/coolwsd
 
-sudo -E -u cool /start-collabora-online.sh &
+env -u JWT_SECRET sudo -E -u cool /start-collabora-online.sh &
 COOL_PID=$!
 
 # Wait for it
